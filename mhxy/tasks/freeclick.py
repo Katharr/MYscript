@@ -65,6 +65,9 @@ class FreeClickTask(Task):
         return (len(problems) == 0), problems
 
     def run(self, ctx):
+        return self._run_loop(ctx)
+
+    def _run_loop(self, ctx):
         tc = ctx.task_cfg(self.name)
         loop = tc.get("loop") or {}
         regions = tc.get("regions") or {}
@@ -146,7 +149,7 @@ class FreeClickTask(Task):
             if ctx.should_stop():
                 return hits
             name = it.get("name", "?")
-            m = scene.match(tpl, threshold)
+            m = self._match_item(ctx, scene, it, tpl, threshold)
             if m is None:
                 missed.append(name)
                 continue
@@ -165,6 +168,9 @@ class FreeClickTask(Task):
 
         self._log_missed(ctx, missed)
         return hits
+
+    def _match_item(self, ctx, scene, item, template, threshold):
+        return scene.match(template, threshold)
 
     def _log_missed(self, ctx, missed):
         """本轮没认出的项汇总成一行——但只在「缺失集合变了」时打印，

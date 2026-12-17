@@ -248,6 +248,15 @@ DEFAULT_CONFIG = {
             }
         },
 
+        "experience": {
+            "dry_run": True,
+            "silver_limit": None,  # None 表示无上限，0 表示由玩家购买
+            "gold_limit": 0,
+            "loop": {"match_threshold": 0.85, "after_click_wait_sec": 0.35,
+                     "round_interval_sec": 0.8},
+            "templates": {"exp_battle": None, "exp_chain": None, "exp_submit": None},
+        },
+
         # ---- 自由点击（用户自己框一批截图当模板，按清单顺序循环识别、认到就点）----
         "freeclick": {
             "dry_run": True,             # true=演练：只识别 + 打日志，不点击（安全默认）

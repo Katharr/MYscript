@@ -1177,13 +1177,19 @@ class ScaledScene:
         return nw / float(w), nh / float(h)
 
     @property
+    def raw_image(self):
+        """同一帧的未缩放截图，供不同尺寸组的模板共用。"""
+        if self._img is None:
+            self._img = grab(self._rect)
+        return self._img
+
+    @property
     def img(self):
         """要拿去匹配的画面：需要归一化时是【预缩放回基准尺度】的图，否则就是原始截图。
         缩放结果缓存一次（同一张场景常被多个模板反复匹配，别每次访问都重采样）。"""
-        if self._img is None:
-            self._img = grab(self._rect)
+        image = self.raw_image
         if not self.normalized:
-            return self._img
+            return image
         if self._norm is None:
             self._norm = _resize(self._img, *self._target_size())
         return self._norm

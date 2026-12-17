@@ -53,7 +53,7 @@ assert len(calls) == (1 if mode == 'denied' else 0)
 report = json.loads((directory / 'report.json').read_text(encoding='utf-8'))
 assert report['status'] == 'ok', report
 assert report['windows'] == count, report
-assert len(report['pages']) == 12, report
+assert len(report['pages']) == 13 and 'experience' in report['pages'], report
 assert all(value for key, value in report['dry_run'].items() if key != 'teaming'), report
 assert report['dry_run']['teaming'] == cfg.DEFAULT_CONFIG['tasks']['teaming']['dry_run']
 assert not cfg.CONFIG_PATH.exists()

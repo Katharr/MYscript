@@ -287,6 +287,21 @@
         "sniper_success": null
       }
     },
+    "experience": {
+      "dry_run": true,
+      "silver_limit": null,
+      "gold_limit": 0,
+      "loop": {
+        "match_threshold": 0.85,
+        "after_click_wait_sec": 0.35,
+        "round_interval_sec": 0.8
+      },
+      "templates": {
+        "exp_battle": null,
+        "exp_chain": null,
+        "exp_submit": null
+      }
+    },
     "freeclick": {
       "dry_run": true,
       "loop": {

@@ -522,6 +522,21 @@ def _get_ocr_engine():
     return _ocr_engine
 
 
+def recognize_line(image):
+    """复用本地引擎识别已裁好的单行，保留完整文本和置信度。"""
+    engine = _get_ocr_engine()
+    if engine is None:
+        return None
+    try:
+        with _ocr_infer_lock:
+            result, _ = engine(image, use_det=False, use_cls=False)
+        if result and len(result) == 1:
+            return str(result[0][0]), float(result[0][1])
+    except Exception:
+        return None
+    return None
+
+
 def ocr_status():
     """返回 OCR 可用状态，供诊断工具输出，不触发模型初始化。"""
     with _ocr_lock:

@@ -43,6 +43,7 @@ a = Analysis(
     # OCR 代码是惰性导入，但默认 YAML 和三个 ONNX 模型也必须随程序收集。
     datas=collect_data_files("rapidocr_onnxruntime") + [
         (os.path.join(PROJECT_ROOT, "mhxy", "assets", "app.ico"), "mhxy/assets"),
+        (os.path.join(PROJECT_ROOT, "mhxy", "assets", "experience"), "mhxy/assets/experience"),
     ],
     hiddenimports=hiddenimports,
     hookspath=[],

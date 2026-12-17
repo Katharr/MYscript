@@ -108,6 +108,7 @@ class MainWindow(QMainWindow):
     TASK_TABS = (
         ("treasure_map", "宝图"), ("escort", "运镖"),
         ("secret_realm", "秘境降妖"), ("dungeon", "刷副本"), ("sniper", "秒装备"),
+        ("experience", "经验链"),
     )
     NAV = (
         ("daily", "日常一条龙"), ("tasks", "单项任务"),
@@ -369,14 +370,15 @@ class MainWindow(QMainWindow):
             page.config_changed.connect(self._config_changed)
             page.update_windows(self.window_states)
             return page
-        if key in ("sniper", "treasure_map", "escort", "secret_realm"):
+        if key in ("sniper", "treasure_map", "escort", "secret_realm", "experience"):
+            from .experience_page import ExperiencePage
             from .sniper_page import SniperPage
             from .treasure_map_page import TreasureMapPage
             from .escort_page import EscortPage
             from .secret_realm_page import SecretRealmPage
 
             page_cls = {"sniper": SniperPage, "treasure_map": TreasureMapPage, "escort": EscortPage,
-                        "secret_realm": SecretRealmPage}[key]
+                        "secret_realm": SecretRealmPage, "experience": ExperiencePage}[key]
             page = page_cls(parent=self.stack)
             self._manage_task_page(page)
             page.config_changed.connect(self._config_changed)
@@ -623,12 +625,12 @@ class MainWindow(QMainWindow):
             self.refresh_windows()
 
     def _activity_pages(self):
-        return [self.pages[key] for key in ("sniper", "treasure_map", "escort", "secret_realm", "dungeon", "freeclick", "general")
-                if key in self.pages]
+        return [page for key, page in self.pages.items()
+                if key in dict(self.TASK_TABS) or key in ("freeclick", "general")]
 
     def _task_pages(self):
         return [page for key, page in self.pages.items()
-                if key in ("daily", "sniper", "treasure_map", "escort", "secret_realm", "dungeon", "freeclick", "general")]
+                if key in dict(self.TASK_TABS) or key in ("daily", "freeclick", "general")]
 
     def _manage_task_page(self, page):
         # 独立页面仍可使用原日志面板；嵌入主窗口时只显示一个全局抽屉。

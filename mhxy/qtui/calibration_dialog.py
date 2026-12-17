@@ -209,6 +209,10 @@ class CalibrationDialog(QDialog):
                     continue
                 full = group == "regions" and len(item) > 3 and bool(item[3])
                 resolved = calibration.resolve_item(self.cfg, self.task_name, group, key)
+                if group == "templates" and not resolved["value"]:
+                    builtin = getattr(get_task(self.task_name), "BUILTIN_TEMPLATES", {}).get(key)
+                    if builtin:
+                        resolved.update(value=builtin, source="builtin")
                 self._append_row(group, key, name, hint, resolved["value"], resolved["profile"],
                                  active, full, requests, resolved["source"])
         equipment = self.task_name == "sniper" or spec.get("watchlist", False)
@@ -250,7 +254,9 @@ class CalibrationDialog(QDialog):
                               + (f"{prof['label']} {calib.size_text(prof)}" if prof else "未记录"))
         badge.setForeground(QColor(T.SUCCESS if pid == active and prof else T.TEXT_DIM))
         source = source or ("local" if value else "missing")
-        source_text = {"common": "通用", "local": "本活动", "missing": "未标定"}[source]
+        source_text = {"common": "通用", "local": "本活动", "missing": "未标定", "builtin": "内置"}[source]
+        if source == "builtin":
+            badge.setText("随任务提供")
         if self.task_name == "common" and source != "missing":
             source_text = "通用"
         elif self.task_name in ("teaming", "activity") and source == "local":

@@ -39,7 +39,7 @@ class WorkspaceV3Tests(unittest.TestCase):
         self.window.show_page('tasks')
         tabs = self.window.task_tabs
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ['宝图', '运镖', '秘境降妖', '刷副本', '秒装备'])
+                         ['宝图', '运镖', '秘境降妖', '刷副本', '秒装备', '经验链'])
         self.assertEqual(self.window.current_page, 'treasure_map')
         original = self.window.stack.currentWidget()
         original.skip_collect.click()
@@ -49,11 +49,36 @@ class WorkspaceV3Tests(unittest.TestCase):
         self.assertEqual(self.window.current_page, 'escort')
         self.assertEqual(self.window.stack.currentWidget().start_button.text(), '开始运镖')
         QTest.keyClick(tabs, Qt.Key.Key_End)
+        self.assertEqual(self.window.current_page, 'experience')
+        self.assertEqual(self.window.stack.currentWidget().start_button.text(), '开始经验链')
+        QTest.keyClick(tabs, Qt.Key.Key_Left)
         self.assertEqual(self.window.current_page, 'sniper')
         QTest.keyClick(tabs, Qt.Key.Key_Home)
         self.assertIs(self.window.stack.currentWidget(), original)
         self.assertTrue(original.skip_collect.isChecked())
         self.assertTrue(self.window.nav_buttons['tasks'].isChecked())
+
+    def test_experience_limits_are_independent_and_persistent(self):
+        original = copy.deepcopy(self.cfg["tasks"]["freeclick"])
+        self.window.show_page("experience")
+        page = self.window.stack.currentWidget()
+        gold, gold_unlimited = page.limits["gold"]
+        silver, silver_unlimited = page.limits["silver"]
+        self.assertFalse(page.live_mode.isChecked())
+        self.assertTrue(silver_unlimited.isChecked())
+        self.assertFalse(silver.isEnabled())
+        self.assertEqual(gold.value(), 0)
+        gold.setValue(118)
+        gold.editingFinished.emit()
+        silver_unlimited.click()
+        silver.setValue(15000)
+        silver.editingFinished.emit()
+        self.assertEqual(self.cfg["tasks"]["experience"]["gold_limit"], 118)
+        self.assertEqual(self.cfg["tasks"]["experience"]["silver_limit"], 15000)
+        gold_unlimited.click()
+        self.assertIsNone(self.cfg["tasks"]["experience"]["gold_limit"])
+        self.assertEqual(self.cfg["tasks"]["freeclick"], original)
+
     def test_running_and_stopping_lock_tabs_and_keep_stop_reachable(self):
         self.window.show_page('escort')
         page = self.window.pages['escort']
