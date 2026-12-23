@@ -45,8 +45,6 @@ class ExperienceTests(unittest.TestCase):
             self.put("quantity", layout.quantity)
         if layout.payable:
             self.put(currency + "_coin", layout.payable)
-            if index == 0:
-                self.put("silver_cost", (327, 632))
         x0, y0, col, row, _, rx, ry, width = layout.grid
         for n in range(count):
             x, y = x0+col*(n % 2), y0+row*(n//2)
@@ -64,7 +62,7 @@ class ExperienceTests(unittest.TestCase):
                 self.build(index, coin)
                 shop = self.task.reader.inspect(self.frame)
                 self.assertFalse(shop.problem, (index, coin, shop.problem))
-                self.assertEqual(shop.cards[0].currency, coin)
+                self.assertEqual(shop.currency, coin)
                 self.assertEqual(shop.payable, LAYOUTS[index].payable)
 
     @patch(SHOP + "read_amount", return_value=55)
@@ -74,6 +72,8 @@ class ExperienceTests(unittest.TestCase):
         # 只换斜角标右下方的商品底图，保留需求文字、选中态和金币图标。
         badge = self.frame[255:286, 277:308]
         badge[np.indices(badge.shape[:2]).sum(axis=0) >= 40] = (45, 75, 32)
+        shop = self.task.reader.inspect(self.frame)
+        self.assertTrue(self.task.reader.has_need(shop, shop.selected))
         self.task._purchase(self.ctx, False)
         self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
 
@@ -87,24 +87,249 @@ class ExperienceTests(unittest.TestCase):
             self.task._purchase(self.ctx, False)
         self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
 
-    def test_plain_red_corner_without_demand_text_is_not_a_product(self):
+    @patch(SHOP + "read_amount", return_value=118)
+    @patch(TASK + "monotonic", side_effect=range(20))
+    def test_plain_corner_allows_direct_purchase_but_never_retry(self, clock, price):
         self.build()
         badge = self.frame[255:286, 277:308]
-        diagonal = np.indices(badge.shape[:2]).sum(axis=0)
-        badge[(diagonal >= 13) & (diagonal < 40)] = (25, 45, 235)
+        badge[:] = (25, 180, 45)
+        with patch.object(self.task.reader, "_has_need", wraps=self.task.reader._has_need) as need:
+            for _ in range(3):
+                self.task._purchase(self.ctx, False)
+            need.assert_not_called()
+            self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
+            for _ in range(6):
+                self.task._purchase(self.ctx, False)
+            need.assert_called_once()
+        self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
+        self.ctx.mouse.scroll.assert_not_called()
+
+    @patch(SHOP + "read_amount", side_effect=[136, 136, 15000, 15000])
+    def test_direct_switch_stall_to_summon_without_empty_frames(self, price):
+        self.task.limits = {"gold": 300, "silver": 15000}
+        self.build()
         self.task._purchase(self.ctx, False)
+        self.build(0, "silver", selected=3, count=6)
+        with patch.object(self.task.reader, "_has_need") as need:
+            self.task._purchase(self.ctx, False)
+            need.assert_not_called()
+        self.assertEqual([c.args for c in self.ctx.mouse.click.call_args_list],
+                         [LAYOUTS[1].buy, LAYOUTS[0].buy])
+
+    def summon_without_highlight(self):
+        self.build(0, "silver", selected=None, count=6)
+        # 65 级列表只有左侧等级高亮，商品格均无需求角标，底部有独立消耗行。
+        self.frame[365:425, 70:250] = (113, 216, 253)
+        x, y, col, row, rows, rx, ry, _ = LAYOUTS[0].grid
+        for i in range(rows):
+            for j in range(2):
+                left, top = x+rx+j*col, y+ry+i*row
+                self.frame[top:top+31, left:left+31] = 240
+        x, y = LAYOUTS[0].payable
+        self.frame[y, x+33] = 12
+
+    @patch(TASK + "monotonic", side_effect=range(20))
+    def test_offscreen_summon_buys_from_cost_before_scanning_demand(self, clock):
+        self.summon_without_highlight()
+        with patch(SHOP + "read_amount", side_effect=lambda roi: int(roi[14, 16, 0])*1000), \
+                patch.object(self.task.reader, "_has_need", wraps=self.task.reader._has_need) as need:
+            for _ in range(3):
+                self.task._purchase(self.ctx, False)
+            need.assert_not_called()
+            self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[0].buy)
+            self.assertIn("12,000 银币", self.ctx.log.call_args.args[0])
+            for _ in range(5):
+                self.task._purchase(self.ctx, False)
+            self.assertTrue(need.called)
+            self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[0].buy)
+
+    @patch(SHOP + "read_amount", return_value=12000)
+    def test_purchase_and_result_wait_take_priority_over_flow_clicks(self, price):
+        self.summon_without_highlight()
+        with patch(TASK + "FreeClickTask._click_one_round", return_value=0) as flow:
+            for _ in range(2):
+                self.task._click_one_round(self.ctx, [], {}, .85, .35, False)
+            flow.assert_not_called()
+            self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[0].buy)
+            self.frame[:] = 0
+            self.task._click_one_round(self.ctx, [], {}, .85, .35, False)
+            flow.assert_called_once()
+
+    @patch(SHOP + "read_amount", return_value=12000)
+    @patch(TASK + "monotonic", side_effect=range(20))
+    def test_summon_without_highlight_can_reselect_only_after_no_change(self, clock, price):
+        self.build(0, "silver", selected=None)
+        self.task._interruptible_sleep = Mock()
+        def select(x, y):
+            if (x, y) != LAYOUTS[0].buy:
+                self.build(0, "silver")
+        self.ctx.mouse.click.side_effect = select
+        for _ in range(8):
+            self.task._purchase(self.ctx, False)
+        self.assertEqual([c.args for c in self.ctx.mouse.click.call_args_list],
+                         [LAYOUTS[0].buy, (482, 240), LAYOUTS[0].buy])
+
+    def test_offscreen_summon_requires_verified_cost_and_limit(self):
+        self.summon_without_highlight()
+        for limit, reads, clicks in [(0, [12000], 0), (11999, [12000], 0),
+                                     (12000, [12000, 12000], 1), (None, [None], 1),
+                                     (15000, [12000, 13000], 0), (12000, [12000, None], 0)]:
+            with self.subTest(limit=limit, reads=reads):
+                self.task.visits.clear()
+                self.ctx.mouse.reset_mock()
+                self.task.limits["silver"] = limit
+                with patch(SHOP + "read_amount", side_effect=reads):
+                    self.task._purchase(self.ctx, False)
+                self.assertEqual(self.ctx.mouse.click.call_count, clicks)
+
+    @patch(SHOP + "read_amount", return_value=12000)
+    def test_direct_buy_uses_only_payment_row_without_reading_cards(self, price):
+        self.task.limits = {"gold": 0, "silver": 12000}
+        for index in (0, 2):
+            with self.subTest(index=index):
+                self.build(index, "gold", selected=None, count=2)
+                layout = LAYOUTS[index]
+                self.put("silver_coin", layout.payable)
+                if layout.quantity:
+                    self.frame[425:455, 763:816] = 255
+                changed = self.frame.copy()
+                changed[180:400, 60:850] = 0
+                self.ctx.mouse.reset_mock()
+                with self.scene_sequence(self.frame, changed), patch.object(self.task.reader, "read_cards") as cards:
+                    self.task._purchase(self.ctx, False)
+                    cards.assert_not_called()
+                self.ctx.mouse.click.assert_called_once_with(*layout.buy)
+
+    @patch(SHOP + "read_amount", return_value=12000)
+    def test_unreadable_payment_or_missing_button_blocks_direct_purchase(self, price):
+        for failure in ("missing_cost", "missing_coin", "button"):
+            self.summon_without_highlight()
+            if failure == "missing_cost":
+                self.frame[610:649, 300:347] = 240
+            elif failure == "missing_coin":
+                self.frame[615:649, 353:386] = 240
+            else:
+                self.frame[620:680, 720:900] = 240
+            self.task.visits.clear()
+            self.task._purchase(self.ctx, False)
+        price.assert_not_called()
         self.ctx.mouse.click.assert_not_called()
 
-    def test_unverified_quantity_wrong_coin_or_no_selection_never_buy(self):
+    @patch(SHOP + "read_amount", side_effect=[119, 15000])
+    def test_blocked_visit_does_not_block_new_shop(self, price):
+        self.build()
+        self.task._purchase(self.ctx, False)
+        self.build(0, "silver")
+        self.task._purchase(self.ctx, False)
+        self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[0].buy)
+
+    @patch(SHOP + "read_amount", return_value=118)
+    def test_submit_between_identical_shops_starts_new_visit(self, price):
+        self.build()
+        self.task._purchase(self.ctx, False)
+        item = self.task.selected_items({})[-1]
+        scene = Mock(raw_image=self.frame)
+        scene.match.return_value = (10, 12, 1.)
+        self.task._match_item(self.ctx, scene, item, None, .85)
+        self.task._purchase(self.ctx, False)
+        self.assertEqual(self.ctx.mouse.click.call_count, 1)
+        scene.raw_image = np.zeros_like(self.frame)
+        self.task._match_item(self.ctx, scene, item, None, .85)
+        self.task._purchase(self.ctx, False)
+        self.assertEqual(self.ctx.mouse.click.call_count, 2)
+
+    @patch(SHOP + "read_amount", return_value=15000)
+    @patch(TASK + "monotonic", side_effect=range(20))
+    def test_balance_change_stops_retry_even_if_item_still_selected(self, clock, price):
+        self.build(0, "silver")
+        self.task._purchase(self.ctx, False)
+        self.frame[662:675, 395:403] = 0
+        with patch.object(self.task.reader, "_has_need") as need:
+            for _ in range(6):
+                self.task._purchase(self.ctx, False)
+            need.assert_not_called()
+        self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[0].buy)
+
+    def test_pharmacy_total_change_counts_as_screen_change(self):
         self.build(2, "silver")
-        self.frame[425:455, 763:816] = 255
-        self.task._purchase(self.ctx, False)
-        self.build(0, "gold")
-        self.ctx.window = object()
-        self.put("silver_coin", LAYOUTS[0].payable)
-        self.task._purchase(self.ctx, False)
+        before = self.task.reader.inspect(self.frame)
+        self.frame[482:494, 710:723] = 0
+        self.assertFalse(self.task.reader.inspect(self.frame).unchanged_since(before))
+
+    @patch(SHOP + "read_amount", side_effect=[118, 118, 119])
+    @patch(TASK + "monotonic", side_effect=range(20))
+    def test_over_limit_demand_item_cannot_trigger_retry(self, clock, price):
+        self.build()
+        for _ in range(8):
+            self.task._purchase(self.ctx, False)
+        self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
+
+    @patch(SHOP + "read_amount", return_value=118)
+    @patch(TASK + "monotonic", side_effect=range(20))
+    def test_closed_shop_never_scans_badges_or_buys_again(self, clock, price):
+        self.build()
+        with patch.object(self.task.reader, "_has_need") as need:
+            self.task._purchase(self.ctx, False)
+            self.frame[:] = 0
+            for _ in range(5):
+                self.task._purchase(self.ctx, False)
+            need.assert_not_called()
+        self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
+        self.assertFalse(self.task.visits)
+
+    @patch(SHOP + "read_amount", return_value=118)
+    @patch(TASK + "monotonic", side_effect=range(20))
+    def test_reselect_different_demand_item_even_with_background_animation(self, clock, price):
+        def draw(selected):
+            self.build(count=2, selected=selected)
+            self.frame[255:286, 277:308] = 240
+            self.frame[266:283, 657:692] = 45
+        draw(0)
+        def click(x, y):
+            if (x, y) != LAYOUTS[1].buy:
+                draw(1)
+        self.ctx.mouse.click.side_effect = click
+        self.task._interruptible_sleep = Mock()
+        for n in range(10):
+            self.frame[:80, :80] = n * 25
+            self.task._purchase(self.ctx, False)
+        self.assertEqual([c.args for c in self.ctx.mouse.click.call_args_list],
+                         [LAYOUTS[1].buy, (702, 278), LAYOUTS[1].buy])
+
+    @patch(TASK + "monotonic", side_effect=range(20))
+    def test_no_retry_if_demand_disappears_before_final_click(self, clock):
+        self.build()
+        self.task._interruptible_sleep = Mock()
+        def read_price(roi):
+            if self.ctx.mouse.click.call_count == 2:
+                self.frame[255:286, 277:308] = 240
+            return 118
+        with patch(SHOP + "read_amount", side_effect=read_price):
+            for _ in range(8):
+                self.task._purchase(self.ctx, False)
+        self.assertEqual([c.args for c in self.ctx.mouse.click.call_args_list],
+                         [LAYOUTS[1].buy, (408, 278)])
+
+    @patch(SHOP + "read_amount", return_value=118)
+    def test_recognition_failures_never_trigger_unchecked_purchase(self, price):
+        for index in (0, 1, 2):
+            self.build(index)
+            x, y = LAYOUTS[index].payable or LAYOUTS[index].grid[:2]
+            self.frame[y-16:y+16, x-16:x+16] = 240
+            for _ in range(4):
+                self.task._purchase(self.ctx, False)
+        self.ctx.mouse.click.assert_not_called()
+        self.ctx.mouse.scroll.assert_not_called()
+        price.assert_not_called()
+
+    @patch(SHOP + "read_amount", return_value=12000)
+    def test_disabled_payment_currency_and_ambiguous_stall_never_buy(self, price):
+        self.task.limits["gold"] = 0
+        for index in (0, 2):
+            self.build(index, "silver")
+            self.put("gold_coin", LAYOUTS[index].payable)
+            self.task._purchase(self.ctx, False)
         self.build(selected=None)
-        self.ctx.window = object()
         self.task._purchase(self.ctx, False)
         self.ctx.mouse.click.assert_not_called()
         self.assertEqual(self.ctx.log.call_count, 3)
@@ -128,14 +353,15 @@ class ExperienceTests(unittest.TestCase):
             with patch(SHOP + "accounts.recognize_line", side_effect=conflict):
                 self.assertIsNone(read_amount(roi))
 
-    @patch(SHOP + "read_amount", side_effect=[100, 119])
-    def test_over_limit_during_recheck_stays_blocked(self, price):
+    @patch(SHOP + "read_amount", side_effect=[100, 119, 119, 119, 119, 118, 118])
+    def test_over_limit_during_recheck_blocks_until_price_is_allowed(self, price):
         self.build()
         for _ in range(4):
             self.task._purchase(self.ctx, False)
         self.ctx.mouse.click.assert_not_called()
-        self.ctx.log.assert_called_once()
         self.assertIn("超过单笔上限", self.ctx.log.call_args.args[0])
+        self.task._purchase(self.ctx, False)
+        self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
 
     def test_per_purchase_boundaries(self):
         for price, limit, ok in [(118, 118, True), (118, 117, False), (118, 0, False),
@@ -220,15 +446,23 @@ class ExperienceTests(unittest.TestCase):
         self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
 
     @patch(SHOP + "read_amount", return_value=118)
-    def test_changed_selection_or_currency_does_not_use_old_approval(self, price):
+    def test_changed_currency_does_not_use_old_approval(self, price):
+        self.build()
+        original = self.frame.copy()
+        self.build(currency="silver")
+        with self.scene_sequence(original, self.frame):
+            self.task._purchase(self.ctx, False)
+        self.ctx.mouse.click.assert_not_called()
+
+    @patch(SHOP + "read_amount", return_value=118)
+    def test_same_stall_price_needs_no_name_or_listing_match(self, price):
         self.build(count=2)
         original = self.frame.copy()
-        for options in (dict(count=2, selected=1), dict(currency="silver")):
-            self.ctx.window = object()
-            self.build(**options)
-            with self.scene_sequence(original, self.frame):
-                self.task._purchase(self.ctx, False)
-            self.ctx.mouse.click.assert_not_called()
+        self.build(count=2, selected=1)
+        with self.scene_sequence(original, self.frame), patch(TASK + "same_name") as compare:
+            self.task._purchase(self.ctx, False)
+            compare.assert_not_called()
+        self.ctx.mouse.click.assert_called_once_with(*LAYOUTS[1].buy)
 
     @patch(SHOP + "read_amount", return_value=None)
     def test_unknown_price_only_allowed_for_unlimited(self, price):

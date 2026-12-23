@@ -5,7 +5,7 @@ from time import monotonic
 from ..core import window as win
 from .base import register
 from .freeclick import FreeClickTask
-from .experience_shop import ASSETS, SIZE, ShopReader, same_name
+from .experience_shop import ASSETS, SIZE, Layout, Shop, ShopReader, same_name
 
 STEPS = (("battle", "开始战斗"), ("chain", "经验任务链"), ("submit", "上交"))
 CURRENCY = {"gold": "金币", "silver": "银币"}
@@ -14,11 +14,10 @@ RETRY_DELAY = 3.0
 
 @dataclass
 class Visit:
-    layout: object = None
+    layout: Layout
     attempts: int = 0
-    currency: str = ""
-    name: object = None
-    stable_since: float = 0
+    before_click: Shop | None = None
+    stable_since: float | None = None
     observations: int = 0
     absent: int = 0
     blocked: bool = False
@@ -49,6 +48,8 @@ def check_limit(currency, price, limit):
     unit = CURRENCY[currency]
     if not valid_limit(limit):
         return f"{unit}上限无效"
+    if limit == 0:
+        return f"{unit}单笔上限为 0，请自行购买"
     if limit is None:
         return ""
     if price is None:
@@ -62,7 +63,7 @@ def check_limit(currency, price, limit):
 class ExperienceTask(FreeClickTask):
     name = "experience"
     title = "经验链"
-    description = "按原顺序循环点击，按单笔上限购买需求商品"
+    description = "按原顺序循环点击，按单笔上限购买当前选中商品"
     BUILTIN_TEMPLATES = {"exp_" + key: str(ASSETS / (key + ".png")) for key, _ in STEPS}
     CALIBRATION = {"regions": [], "templates": [
         ("exp_" + key, label, "已有内置图，需要替换时仅框文字") for key, label in STEPS
@@ -81,14 +82,20 @@ class ExperienceTask(FreeClickTask):
 
     def _match_item(self, ctx, scene, item, template, threshold):
         if not item["override"]:
-            return scene.match(template, threshold)
-        from ..core.calibration_runtime import match_flag
-        raw = scene.raw_image
-        hit = match_flag(self.name, raw, template, item["override"], threshold, ctx)
-        if not hit:
-            return None
-        h, w = raw.shape[:2]
-        return hit[0]*scene.img.shape[1]/w, hit[1]*scene.img.shape[0]/h, hit[2]
+            hit = scene.match(template, threshold)
+        else:
+            from ..core.calibration_runtime import match_flag
+            raw = scene.raw_image
+            hit = match_flag(self.name, raw, template, item["override"], threshold, ctx)
+            if hit:
+                h, w = raw.shape[:2]
+                hit = hit[0]*scene.img.shape[1]/w, hit[1]*scene.img.shape[0]/h, hit[2]
+        # 点击上交后可能立刻打开相同布局。用点击前的上交画面确认旧店已关闭。
+        if hit and item["name"] == "上交" and self.visits:
+            hwnd = self._window_key(ctx)
+            if hwnd in self.visits and self.reader.inspect(scene.raw_image) is None:
+                self.visits.pop(hwnd)
+        return hit
 
     def preflight(self, ctx):
         _, problems = super().preflight(ctx)
@@ -111,12 +118,15 @@ class ExperienceTask(FreeClickTask):
         return self._run_loop(ctx)
 
     def _click_one_round(self, ctx, items, regions, threshold, after_click, dry_run):
+        # 购买页优先。直购和等待结果期间，不让背景流程图抢先改变画面。
+        if ctx.should_stop() or self._purchase(ctx, dry_run):
+            return 0
         hits = super()._click_one_round(ctx, items, regions, threshold, after_click, dry_run)
-        if not ctx.should_stop():
+        if hits and not dry_run and not ctx.should_stop():
             self._purchase(ctx, dry_run)
         return hits
 
-    def _read(self, ctx):
+    def _read(self, ctx, *, for_retry=False):
         rect = ctx.detection_rect(None)
         if not rect:
             return None, None
@@ -125,7 +135,7 @@ class ExperienceTask(FreeClickTask):
         image = scene.img
         if image is None:
             return None, None
-        return scene, self.reader.inspect(image)
+        return scene, self.reader.inspect(image, for_retry=for_retry)
 
     @staticmethod
     def _click(ctx, scene, point):
@@ -136,86 +146,88 @@ class ExperienceTask(FreeClickTask):
         return ctx.mouse.click(*scene.to_screen(x*w/SIZE[0], y*h/SIZE[1])) is not False
 
     @staticmethod
-    def _selected(shop):
-        return next(c for c in shop.cards if c.selected)
+    def _window_key(ctx):
+        return getattr(getattr(ctx.window, "_win", None), "_hWnd", None) or id(ctx.window)
 
     def _purchase(self, ctx, dry):
-        hwnd = getattr(getattr(ctx.window, "_win", None), "_hWnd", None) or id(ctx.window)
-        visit = self.visits.setdefault(hwnd, Visit())
+        """本轮已发出购买点击或正在等待结果时返回 True，其他情况继续匹配流程图。"""
+        hwnd = self._window_key(ctx)
         scene, shop = self._read(ctx)
+        visit = self.visits.get(hwnd)
         if ctx.should_stop() or scene is None:
-            visit.stable_since = 0
+            if visit:
+                visit.stable_since = None
             return
         if not shop:
             # 单帧遮挡不重置已花费的购买次数。
-            visit.absent += 1
-            visit.stable_since = 0
-            if visit.absent >= 2:
-                self.visits.pop(hwnd, None)
+            if visit:
+                visit.absent += 1
+                visit.stable_since = None
+                if visit.absent >= 2:
+                    self.visits.pop(hwnd)
             return
-        visit.absent = 0
+        if visit:
+            visit.absent = 0
+        # 任务上交后可能直接出现另一种商店，中间没有两帧空白。
+        # 只让完整识别的新布局接管，避免残缺帧重置旧商店的次数。
+        if visit is None or (visit.layout != shop.layout and not shop.problem):
+            visit = self.visits[hwnd] = Visit(shop.layout)
         if visit.blocked:
             return
-        if visit.layout and visit.layout != shop.layout:
-            visit.hold(ctx, "商店已切换，停止本次购买")
-            return
-        visit.layout = shop.layout
         if shop.problem:
-            visit.stable_since = 0
+            visit.stable_since = None
             visit.warn(ctx, shop.problem)
             return
-
-        card = self._selected(shop)
-        if visit.attempts:
-            if card.currency != visit.currency or not same_name(visit.name, shop.name_patch(card)):
-                visit.hold(ctx, "需求商品已变化，取消补买")
-                return
-            now = monotonic()
-            if not visit.stable_since:
-                visit.stable_since = now
-                visit.observations = 1
-                return
-            visit.observations += 1
-            if now-visit.stable_since < RETRY_DELAY or visit.observations < 3:
-                return
-            if visit.attempts >= 2:
-                visit.hold(ctx, "补买后商店仍未关闭，请自行处理")
-                return
-            self._retry(ctx, visit, shop)
+        if not visit.attempts:
+            self._buy(ctx, visit, shop, dry)
+            return bool(visit.attempts)
+        if dry:
             return
-        self._buy(ctx, visit, shop, card, dry)
+        if not shop.unchanged_since(visit.before_click):
+            visit.hold(ctx, "购买后商店画面已变化，停止补买")
+            return
+        now = monotonic()
+        if visit.stable_since is None:
+            visit.stable_since = now
+            visit.observations = 0
+        visit.observations += 1
+        if now-visit.stable_since < RETRY_DELAY or visit.observations < 3:
+            return True
+        if visit.attempts >= 2:
+            visit.hold(ctx, "补买后商店仍未关闭，请自行处理")
+            return
+        ctx.log("购买后商店画面持续未变，开始匹配「需求」标签。")
+        self._retry(ctx, visit, shop)
+        return True
 
     def _retry(self, ctx, visit, shop):
+        if shop.layout.payable:
+            self.reader.read_cards(shop)
+            if shop.problem:
+                visit.hold(ctx, shop.problem)
+                return
         choices = []
         for card in shop.cards:
             if ctx.should_stop():
                 return
-            if not same_name(visit.name, shop.name_patch(card)):
+            if card.currency != shop.currency or not self.reader.has_need(shop, card):
                 continue
             price = shop.price(card)
-            if price is None or card.currency != visit.currency:
-                visit.hold(ctx, "同类需求商品无法可靠比价，取消补买")
-                return
-            choices.append((price, card))
+            if not check_limit(card.currency, price, self.limits[card.currency]):
+                choices.append((price, card))
         if not choices:
-            visit.hold(ctx, "没有同类需求商品")
+            visit.hold(ctx, "未找到符合币种和限额的「需求」商品，取消补买")
             return
-        # 同价时优先切到另一件，绕过已售出的商品。
-        price, target = min(choices, key=lambda row: (row[0], row[1].selected))
-        reason = check_limit(target.currency, price, self.limits[target.currency])
-        if reason:
-            visit.hold(ctx, reason)
-            return
-        scene, current = self._read(ctx)
-        if (not current or current.problem or current.layout != shop.layout or
-                len(current.cards) != len(shop.cards) or
-                not all(a.same_listing(b) for a, b in zip(current.cards, shop.cards))):
+        # 优先有明确价格的需求商品，同价时切到另一件，绕过已售出的商品。
+        price, target = min(choices, key=lambda row: (row[0] is None, row[0], row[1].selected))
+        scene, current = self._read(ctx, for_retry=True)
+        if not current or current.cards != shop.cards or not current.unchanged_since(shop):
             visit.hold(ctx, "列表已变化，取消重选")
             return
-        target = next(c for c in current.cards if c.slot == target.slot)
-        if not same_name(visit.name, current.name_patch(target)) or current.price(target) != price:
-            visit.hold(ctx, "重选前商品或价格已变化")
+        if not self.reader.has_need(current, target) or current.price(target) != price:
+            visit.hold(ctx, "重选前需求标签或价格已变化")
             return
+        name = current.name_patch(target)
         x, y = target.pos
         if not self._click(ctx, scene, (x+45, y-28)):
             visit.hold(ctx, "重选未执行")
@@ -223,28 +235,34 @@ class ExperienceTask(FreeClickTask):
         self._interruptible_sleep(ctx, .4)
         if ctx.should_stop():
             return
-        _, updated = self._read(ctx)
-        if (not updated or updated.problem or updated.layout != shop.layout or
-                self._selected(updated).slot != target.slot or self._selected(updated).currency != visit.currency or
-                not same_name(visit.name, updated.name_patch(self._selected(updated)))):
+        _, updated = self._read(ctx, for_retry=True)
+        if (not updated or updated.problem or updated.layout != shop.layout or not updated.selected or
+                updated.selected.slot != target.slot or updated.selected.currency != target.currency or
+                (target.selected and not updated.unchanged_since(current)) or
+                not same_name(name, updated.name_patch(updated.selected)) or
+                not self.reader.has_need(updated, updated.selected)):
             visit.hold(ctx, "未确认重选结果，取消补买")
             return
-        self._buy(ctx, visit, updated, self._selected(updated), False)
+        self._buy(ctx, visit, updated, False, expected_price=price)
 
-    def _buy(self, ctx, visit, shop, card, dry):
+    def _buy(self, ctx, visit, shop, dry, expected_price=None):
+        card = shop.selected
         price = shop.price(card)
-        limit = self.limits[card.currency]
-        reason = check_limit(card.currency, price, limit)
+        limit = self.limits[shop.currency]
+        reason = check_limit(shop.currency, price, limit)
         if reason:
-            if price is None and not visit.attempts:
-                visit.warn(ctx, reason)
-            else:
+            if visit.attempts:
                 visit.hold(ctx, reason)
+            else:
+                visit.warn(ctx, reason)
             return
-        unit = CURRENCY[card.currency]
+        if visit.attempts and limit is not None and price != expected_price:
+            visit.hold(ctx, "重选后应付金额已变化，取消补买")
+            return
+        unit = CURRENCY[shop.currency]
         amount = f"{price:,} {unit}" if price else unit + "（无上限，金额未读准）"
         if dry:
-            message = f"演练：可购买需求商品，{amount}，不点击。"
+            message = f"演练：可购买商品，{amount}，不点击。"
             if visit.notice != message:
                 ctx.log(message, level="hit")
                 visit.notice = message
@@ -252,7 +270,7 @@ class ExperienceTask(FreeClickTask):
         if ctx.should_stop():
             return
         # OCR 和切窗期间价格可能变化。以新截图核实，绝不沿用上次的点击位置。
-        scene, latest = self._read(ctx)
+        scene, latest = self._read(ctx, for_retry=bool(visit.attempts))
         if ctx.should_stop():
             return
         if not latest or latest.layout != shop.layout:
@@ -261,33 +279,33 @@ class ExperienceTask(FreeClickTask):
         if latest.problem:
             visit.recheck(ctx, "点击前" + latest.problem)
             return
-        current = self._selected(latest)
-        if not card.same_listing(current):
-            visit.recheck(ctx, "点击前选中位置或币种发生变化")
+        current = latest.selected
+        if latest.currency != shop.currency:
+            visit.recheck(ctx, "点击前应付币种发生变化")
             return
-        name = latest.name_patch(current)
-        if not same_name(shop.name_patch(card), name):
-            visit.recheck(ctx, "点击前未确认同一商品名称")
-            return
-        # 无上限时价格只用于日志。有限额时两帧的完整金额必须一致且均在上限内。
+        if visit.attempts:
+            if (not current or not card.same_listing(current) or not latest.unchanged_since(shop)
+                    or not self.reader.has_need(latest, current)):
+                visit.hold(ctx, "补买前商店画面或需求标签已变化，取消补买")
+                return
+        # 首购只复核币种和单笔上限，不比较商品名、列表、数量或标签。
         if limit is not None:
             verified = latest.price(current)
             if verified is None:
                 visit.recheck(ctx, f"点击前{unit}金额未读准")
                 return
-            reason = check_limit(current.currency, verified, limit)
+            reason = check_limit(latest.currency, verified, limit)
             if reason:
-                visit.hold(ctx, reason)
+                visit.recheck(ctx, reason)
                 return
             if verified != price:
                 visit.recheck(ctx, f"点击前{unit}金额从 {price:,} 变为 {verified:,}")
                 return
-        visit.attempts += 1
-        visit.currency = current.currency
-        visit.name = name
         if not self._click(ctx, scene, latest.buy):
             visit.hold(ctx, "购买点击未执行")
             return
+        visit.attempts += 1
+        visit.before_click = latest
         visit.stable_since = monotonic()
         visit.observations = 0
         action = "购买" if visit.attempts == 1 else "补买"

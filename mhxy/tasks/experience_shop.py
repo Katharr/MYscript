@@ -27,7 +27,7 @@ class Layout:
 
 # 坐标均为截图归一化后的参照位置，运行时跟随锚点移动。药店同类布局用总价定位。
 LAYOUTS = (
-    Layout("silver_title", (481, 149), "silver_buy", (801, 649),
+    Layout("silver_cost", (327, 632), "silver_buy", (801, 649),
            (437, 268, 283, 105, 3, -108, -59, 124), (369, 632)),
     Layout("gold_title", (467, 150), "gold_buy", (782, 656),
            (363, 306, 294, 95, 4, -86, -51, 128)),
@@ -56,12 +56,50 @@ class Shop:
     image: np.ndarray
     buy: tuple
     cards: list
+    offset: tuple
     payable: tuple = ()
     problem: str = ""
+    currency: str | None = None
+
+    @property
+    def selected(self) -> Product | None:
+        return next((c for c in self.cards if c.selected), None)
+
+    def unchanged_since(self, before):
+        """只比较商店内部，排除外部动画和购买按钮按下效果。"""
+        if (self.problem or self.layout != before.layout
+                or self.payable != before.payable or self.currency != before.currency):
+            return False
+        x, y, col, row, rows, rx, ry, width = self.layout.grid
+        right, bottom = self.buy
+        x += right - self.layout.buy[0]
+        y += bottom - self.layout.buy[1]
+        end = y+(rows-1)*row+24
+        regions = [
+            (x+rx-12, y+ry-10, x+col+width+30, end),  # 商品列表
+            (110, min(end, bottom-90), right-100, bottom+50),  # 按钮左侧，含银币余额
+        ]
+        if self.payable:
+            px, py = self.payable
+            regions.append((px-16, py-16, px+177, py+16))  # 药店总价在列表右侧
+        for left, top, right, bottom in regions:
+            roi = np.s_[top:bottom, left:right]
+            diff = cv2.absdiff(self.image[roi], before.image[roi])
+            # 分块比较，避免余额只变一位时被整页平均掉。
+            mask = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY) > 24
+            if cv2.boxFilter(mask.astype("uint8"), cv2.CV_32F, (16, 16), normalize=False).max() >= 16:
+                return False
+        return True
 
     def price(self, card):
-        x, y = self.payable if self.payable and card.selected else card.pos
-        width = 160 if self.payable and card.selected else card.width
+        if self.payable and (card is None or card.selected):
+            x, y = self.payable
+            width = 160
+        elif card is not None:
+            x, y = card.pos
+            width = card.width
+        else:
+            return None
         return read_amount(self.image[y-14:y+14, x+17:x+17+width])
 
     def name_patch(self, card):
@@ -124,8 +162,7 @@ class ShopReader:
                 self.need_masks[key] = ((diagonal >= 16) & (diagonal < 39)).astype("uint8")
 
     def missing(self):
-        keys = {"silver_coin", "silver_small", "silver_card", "gold_coin", "silver_cost",
-                *NEED_ICONS, "quantity"}
+        keys = {"silver_coin", "silver_small", "silver_card", "gold_coin"}
         for layout in LAYOUTS:
             keys.update((layout.marker, layout.button))
         return sorted(k for k in keys if self.icons.get(k) is None)
@@ -140,10 +177,13 @@ class ShopReader:
         return (left+hit[0], top+hit[1]) if hit else None
 
     def _coin(self, image, pos):
-        silver = (self._locate(image, "silver_coin", pos, 4, .79)
-                  or self._locate(image, "silver_small", pos, 4, .79)
-                  or self._locate(image, "silver_card", pos, 4, .79))
-        gold = self._locate(image, "gold_coin", pos, 4, .78)
+        # 卡片边框和商品图在不同窗口缩放下会让币标中心偏移数像素。
+        # 旧的 4px 搜索框会把现场截图中的真实银币直接漏掉。
+        margin = 12
+        silver = (self._locate(image, "silver_coin", pos, margin, .79)
+                  or self._locate(image, "silver_small", pos, margin, .79)
+                  or self._locate(image, "silver_card", pos, margin, .79))
+        gold = self._locate(image, "gold_coin", pos, margin, .78)
         if bool(silver) == bool(gold):
             return None, pos
         return ("silver", silver) if silver else ("gold", gold)
@@ -158,23 +198,55 @@ class ShopReader:
                 return True
         return False
 
-    def inspect(self, frame):
+    def has_need(self, shop, card):
+        """只在购买未生效后的重选阶段调用。绿色商品图案不能替代「需求」文字。"""
+        rx, ry = shop.layout.grid[5:7]
+        x, y = card.pos
+        return self._has_need(shop.image, x+rx, y+ry)
+
+    def inspect(self, frame, *, for_retry=False):
         image = cv2.resize(frame, SIZE, interpolation=cv2.INTER_LINEAR)
         for layout in LAYOUTS:
             anchor = self._locate(image, layout.marker, layout.anchor, 45)
             if anchor:
-                return self._shop(image, layout, anchor)
+                shop = self._shop(image, layout, anchor)
+                if for_retry and not shop.problem and layout.payable:
+                    self.read_cards(shop)
+                return shop
         return None
 
     def _shop(self, image, layout, anchor):
         dx, dy = anchor[0]-layout.anchor[0], anchor[1]-layout.anchor[1]
         buy = self._locate(image, layout.button, (layout.buy[0]+dx, layout.buy[1]+dy), 12, .80)
-        shop = Shop(layout, image, buy, [])
+        shop = Shop(layout, image, buy, [], (dx, dy))
         if not buy:
             shop.problem = "未核实购买按钮"
             return shop
+        if layout.payable:
+            # 召唤灵、药店直接读「消耗」或「总价」。首次购买不扫描商品列表。
+            x, y = layout.payable
+            shop.currency, shop.payable = self._coin(image, (x+dx, y+dy))
+            if not shop.currency:
+                shop.problem = "未确认应付币种"
+        else:
+            # 摆摊没有独立应付行，只有高亮行能确定本次支付的币种和金额。
+            self.read_cards(shop)
+            if not shop.problem:
+                if not shop.selected:
+                    shop.problem = "未定位摆摊高亮商品的标价"
+                else:
+                    shop.currency = shop.selected.currency
+        return shop
+
+    def read_cards(self, shop):
+        """只用于摆摊定位应付行，或首次购买未生效后的需求重选。"""
+        image, layout = shop.image, shop.layout
+        dx, dy = shop.offset
         if layout.quantity:
             x, y = layout.quantity
+            if self.icons.get("quantity") is None:
+                shop.problem = "缺少数量识别图，取消补买"
+                return
             # 比较数量框内部的全部笔画，不能在 10、11 中局部匹配 1。
             crop = image[y+dy-15:y+dy+15, x+dx-26:x+dx+27]
             ink = (crop[:, :, 2] < 185).astype("uint8")
@@ -182,31 +254,24 @@ class ShopReader:
             if not (0.60*one.sum() <= ink.sum() <= 1.5*one.sum() and
                     vision.match(cv2.copyMakeBorder(ink, 2, 2, 2, 2, cv2.BORDER_CONSTANT), one, .70)):
                 shop.problem = "购买数量未确认是 1"
-                return shop
-        x0, y0, col, row, rows, rx, ry, width = layout.grid
+                return
+        x0, y0, col, row, rows, _, _, width = layout.grid
         for i in range(rows):
             for j in range(2):
                 x, y = x0+dx+j*col, y0+dy+i*row
-                # 需求角标有多种配色，不能用它推断币种。
-                if not self._has_need(image, x+rx, y+ry):
-                    continue
-                currency, coin = self._coin(image, (x, y))
                 bg = image[y-46:y-16, x+45:x+width-5]
                 hsv = cv2.cvtColor(bg, cv2.COLOR_BGR2HSV)
                 selected = bool(np.mean(cv2.inRange(hsv, (16, 95, 230), (28, 210, 255)) > 0) > .48)
-                shop.cards.append(Product(coin, currency, selected, width, (i, j)))
+                currency, coin = self._coin(image, (x, y))
+                if selected and not currency:
+                    shop.problem = "未识别到选中商品的币种"
+                    return
+                if currency:
+                    shop.cards.append(Product(coin, currency, selected, width, (i, j)))
         selected = [c for c in shop.cards if c.selected]
         if not shop.cards:
-            shop.problem = "未识别到商品的「需求」角标"
-        elif len(selected) != 1:
-            shop.problem = "未确认唯一高亮的需求商品"
-        elif not selected[0].currency:
-            shop.problem = "未识别到选中商品的币种"
-        elif layout.payable:
-            x, y = layout.payable
-            currency, shop.payable = self._coin(image, (x+dx, y+dy))
-            if not layout.quantity and not self._locate(image, "silver_cost", (327+dx, 632+dy)):
-                shop.problem = "未确认消耗栏"
-            elif currency != selected[0].currency:
-                shop.problem = "应付金额的币种与商品不一致"
-        return shop
+            shop.problem = "未识别到商品"
+        elif len(selected) > 1:
+            shop.problem = "未确认唯一高亮的商品"
+        elif selected and shop.currency and selected[0].currency != shop.currency:
+            shop.problem = "应付金额的币种与商品不一致"
