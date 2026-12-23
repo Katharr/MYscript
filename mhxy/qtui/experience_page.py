@@ -39,7 +39,7 @@ class ExperiencePage(_ConfigTaskPage):
         hint = QLabel("等于上限也会买，设为 0 时由你购买。超限后仍会匹配战斗、任务和上交。", self)
         hint.setWordWrap(True)
         self.content_layout.addWidget(hint)
-        retry = QLabel("商店停留 3 秒后，最多重选并补买一次。", self)
+        retry = QLabel("币种和应付金额符合要求就直接购买。画面 3 秒未变才匹配「需求」，最多补买一次。", self)
         retry.setWordWrap(True)
         self.content_layout.addWidget(retry)
         self.steps = QLabel(self)
