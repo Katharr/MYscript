@@ -59,9 +59,15 @@ class VerificationTests(unittest.TestCase):
         self.assertTrue(actions.send_hotkey(["esc"]))
         self.assertFalse(actions.click(10, 20))
         task.searches[42].phase = "opening"
-        owns.return_value = False
         self.assertFalse(actions.click(10, 20))
+        task.searches[42].map_point = (30, 40)
+        self.assertFalse(actions.click(10, 20))
+        owns.return_value = False
+        self.assertFalse(actions.click(30, 40))
         owns.return_value = True
+        self.assertTrue(actions.click(30, 40))
+        ctx.mouse.click.reset_mock()
+        task.searches[42].map_point = None
         task.live = False
         self.assertFalse(actions.click(10, 20))
         task.live = True
@@ -88,6 +94,15 @@ class VerificationTests(unittest.TestCase):
         self.assertFalse(check([frame, frame, later, later], "progress")["problems"])
         reset = dict(frame, quest=dict(quest, minutes=20))
         self.assertTrue(check([frame, reset], None)["problems"])
+
+    def test_timeout_replay_requires_consecutive_complete_readings_and_no_npc(self):
+        quest = dict(ring=141, stage="寻物", item="金兰花", owned=0, needed=1,
+                     target="", minutes=None, timeout_point=[845, 263])
+        frame = dict(file="1.png", quest=quest, location="瑶池西")
+        self.assertFalse(check([frame, frame], "timeout")["problems"])
+        for other in [dict(frame, builtin_chain=True), dict(frame, quest=dict(quest, owned=1)),
+                      dict(frame, quest=dict(quest, timeout_point=None)), {}]:
+            self.assertTrue(check([frame, other, frame], "timeout")["problems"])
 
     def test_handoff_needs_one_accepted_click_and_visible_submit(self):
         quest = dict(ring=76, stage="寻物", item="金兰花", owned=1, needed=1,

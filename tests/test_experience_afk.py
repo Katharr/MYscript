@@ -70,7 +70,7 @@ class AfkTests(unittest.TestCase):
         self.rows[id(image)] = ("", boxes)
         return image
 
-    def play(self, *frames, stop_during_ocr=False, map_confidence=.99):
+    def play(self, *frames, stop_during_ocr=False, map_confidence=.99, product_at=None):
         mouse = Mock()
         ctx = TaskContext(self.cfg, lambda msg, level: self.logs.append(msg), mouse=mouse)
         steps = iter(frames)
@@ -109,6 +109,8 @@ class AfkTests(unittest.TestCase):
               patch("mhxy.tasks.base.time") as clock):
             def line(roi):
                 entry = self.rows.get(id(self.image))
+                if not entry and product_at:
+                    return product_at(self.now)
                 return (entry[0], map_confidence) if entry else ("火属性吸收", .99)
 
             self.line.side_effect = line
@@ -374,6 +376,43 @@ class AfkTests(unittest.TestCase):
                   (4, partial), (5, expired), (6, expired), (7, expired))
         self.assertEqual(self.actions, [(0, "f3"), (6, 855, 283)])
 
+    def test_timeout_rejects_filtered_or_separated_continuation(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        for y, height in [(86, 9), (94, 17)]:
+            self.actions.clear()
+            incomplete = self.expired()
+            self.rows[id(incomplete)][1].append(("在瑶池西击败怪物，剩余时间1分钟", .99, 104, y, 170, height))
+            self.play((0, self.shop), (1, incomplete), (2, incomplete), (3, self.shop))
+            self.assertNotIn((2, 855, 283), self.actions)
+
+    def test_timeout_cannot_bridge_shop_or_obstruction_between_checks(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        local = self.quest(location="瑶池西")
+        expired = self.expired()
+        for interruption in [self.shop, self.frame()]:
+            self.actions.clear()
+            self.play((0, self.shop), (1, local), (2, local), (3, self.panel()), (4, self.panel()),
+                      (5, local), (10, expired), (11, interruption), (15, expired), (16, self.shop))
+            self.assertFalse(any(t >= 10 for t, *_ in self.actions))
+
+    def test_timeout_recovers_from_short_countdown_and_ring_ocr_errors(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        local = self.quest(location="瑶池西")
+        missing = self.quest(body=["帮毛驴张找到魔兽要诀（拥有0/1），在瑶池西击败怪物"])
+        expired = self.expired()
+        self.play((0, self.shop), (1, local), (2, local), (3, self.panel()), (4, self.panel()),
+                  (5, local), (10, missing), (15, missing), (20, self.quest(ring=55)),
+                  (25, local), (30, local), (35, expired), (40, expired))
+        self.assertEqual(self.actions[-1], (40, 855, 283))
+
+    def test_timeout_early_fulfillment_reported_once_without_buying(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        complete = self.quest(body=["帮毛驴张找到魔兽要诀（拥有1/1）"])
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()), (3, complete),
+                  (4, complete), (5, complete), (6, self.main))
+        self.assertEqual("".join(self.logs).count("物品已齐"), 1)
+        self.assertEqual(self.actions, [(0, "f3"), (2, "f4"), (6, 832, 281)])
+
     def test_timeout_requotes_once_waits_through_delayed_shop_and_resumes_on_progress(self):
         self.cfg["tasks"]["experience"]["timeout_buy"] = True
         local = self.quest(minutes=1, location="瑶池西")
@@ -430,6 +469,27 @@ class AfkTests(unittest.TestCase):
             self.actions.clear()
             self.play((0, self.shop), (1, expired), (2, expired), (3, shop), (10, self.shop))
             self.assertEqual(self.actions, [(0, "f3"), (2, 855, 283)])
+
+    def test_timeout_rejects_changed_or_unreadable_product_even_if_price_matches(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        expired = self.expired()
+        for product in [lambda t: None, lambda t: ("鬼魂" if t else "火属性吸收", .99)]:
+            self.actions.clear()
+            self.play((0, self.shop), (1, expired), (2, expired), (3, self.shop),
+                      (10, self.shop), product_at=product)
+            self.assertNotIn((3, 792, 676), self.actions)
+            self.assertNotIn((10, 792, 676), self.actions)
+
+    def test_timeout_silver_uses_payable_row_and_zero_stays_manual(self):
+        silver = self.frame(silver_cost=(327, 632), silver_buy=(801, 649),
+                            silver_coin=(369, 632), silver_card=(437, 268))
+        silver[222:252, 425:561] = (113, 216, 253)
+        expired = self.expired()
+        for limit in [0, 4000]:
+            self.actions.clear()
+            self.cfg["tasks"]["experience"].update(timeout_buy=True, silver_limit=limit)
+            self.play((0, silver), (1, expired), (2, expired), (3, silver))
+            self.assertEqual(self.actions, [(0, "f3"), (2, 855, 283), (3, 811, 669)] if limit else [])
 
     def test_timeout_never_pays_after_map_failure_dry_run_or_stop(self):
         self.cfg["tasks"]["experience"]["timeout_buy"] = True

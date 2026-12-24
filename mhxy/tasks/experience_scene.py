@@ -23,6 +23,12 @@ class Quest:
     def demand(self):
         return self.ring, self.stage, self.item, self.needed
 
+    def confirms_timeout(self, previous):
+        return bool(self.stage == "寻物" and not self.target and self.minutes is None
+                    and self.timeout_point and previous and previous.timeout_point
+                    and not previous.target and previous.minutes is None
+                    and self.demand == previous.demand and self.owned == previous.owned < self.needed)
+
 
 AFK_ICONS = ("task_tab", "mall", "afk", "afk_controls", "afk_left", "afk_right")
 
@@ -100,8 +106,9 @@ def read_quest(image):
     # 地图解析失败也会得到空字段。只接受完整数量收尾，排除残句、低置信度行和截断的底部。
     point = None
     if (owned < needed and re.fullmatch(r"[^()]*\(拥有\d+/\d+\)[。.]?", body)
-            and last + 24 < 526 - 237
-            and not any(heading - 6 <= b.y <= last + 23 and b.confidence < .80 for b in boxes)):
+            and last + 32 < 526 - 237
+            and not any(heading - 6 <= b.y <= last + 32 and
+                        (b.confidence < .80 or b.height < 10 or b.y > last + 6) for b in boxes)):
         point = (845, 237 + heading)
     return Quest(ring, stage, item[1], owned, needed,
                  target[1] if target else "", int(minutes[1]) if minutes else None, point)

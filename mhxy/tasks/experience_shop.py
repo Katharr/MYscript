@@ -264,7 +264,7 @@ class ShopReader:
 
     def product_name(self, shop: Shop):
         """超限后只记录唯一高亮的商品，不套用补买数量要求，不改变核价结果。"""
-        if shop.layout.payable:
+        if shop.layout.payable and not shop.cards:
             shop = replace(shop, cards=[])
             self._scan_cards(shop)
         card = shop.selected
@@ -272,7 +272,7 @@ class ShopReader:
             result = accounts.recognize_line(cv2.resize(shop.name_image(card), None, fx=2, fy=2))
             if result and result[1] >= .85 and re.fullmatch(r"[\u4e00-\u9fff·]+", result[0].strip()):
                 return result[0].strip()
-        return "商品名未读准"
+        return None
 
     def _scan_cards(self, shop):
         image, layout = shop.image, shop.layout

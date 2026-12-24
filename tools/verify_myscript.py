@@ -131,7 +131,8 @@ class GuardedActions:
         hotkeys = ctx.hotkeys
         allowed = (
             (action == "right_click" and phase == "closing") or
-            (action == "click" and phase == "opening") or
+            (action == "click" and phase == "opening" and
+             getattr(task.searches[task.identity[0]], "map_point", None) == args) or
             (action == "send_hotkey" and (
                 (phase == "closing" and args[0] == hotkeys.get("close_panel")) or
                 (phase in ("closing", "fallback") and args[0] == hotkeys.get("afk"))))

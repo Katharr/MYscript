@@ -101,14 +101,13 @@ def check(rows, expect, records=()):
             last_minutes = key, q["minutes"]
         if previous:
             old = previous.get("quest")
-            if row.get("over") and previous.get("over") and all(
+            if row.get("over") and row.get("product") and previous.get("over") and all(
                     row[k] == previous[k] for k in ("price", "currency", "product")):
                 found.add("quote")
             if npc_pair(previous, row):
                 found.add("npc")
             if q and old and all(q[k] == old[k] for k in ("ring", "stage", "item", "target", "needed")):
-                if (q.get("timeout_point") and old.get("timeout_point")
-                        and old["owned"] == q["owned"] < q["needed"]
+                if (scene.Quest(**q).confirms_timeout(scene.Quest(**old))
                         and not row.get("builtin_chain") and not previous.get("builtin_chain")):
                     found.add("timeout")
                 if origin and (q["ring"] > origin or

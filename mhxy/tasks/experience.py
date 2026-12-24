@@ -156,7 +156,13 @@ class ExperienceTask(FreeClickTask):
             for wctx in contexts:
                 if wctx.window.rect() is None:
                     self.searches.pop(self._window_key(wctx), None)
-        return super()._ensure_contexts(ctx, contexts, multi)
+        active = super()._ensure_contexts(ctx, contexts, multi)
+        if self.searches and active is not contexts:
+            # 重新枚举后移除失效的目标，防止句柄复用时继承旧环的报价。
+            remaining = {self._window_key(wctx) for wctx in active}
+            for hwnd in self.searches.keys() - remaining:
+                del self.searches[hwnd]
+        return active
 
     def _click_one_round(self, ctx, items, regions, threshold, after_click, dry_run):
         # 购买页优先。直购和等待结果期间，不让背景流程图抢先改变画面。
@@ -331,7 +337,7 @@ class ExperienceTask(FreeClickTask):
         visit.exit_attempted = True
         ctx.log(f"摆摊持续无高亮，{result}，尝试退出摆摊，不补买。")
         if ctx.send_hotkey("close_panel"):
-            stall.close_at = now
+            stall.close_at = monotonic()
         else:
             ctx.log("关闭面板快捷键未执行，请自行关闭摆摊。", level="warn")
 
@@ -388,7 +394,7 @@ class ExperienceTask(FreeClickTask):
             visit.recheck(ctx, "超限报价未确认")
             return
         name = self.reader.product_name(latest)
-        message = f"{name} 报价 {price:,} {unit}超过单笔上限"
+        message = f"{name or '商品名未读准'} 报价 {price:,} {unit}超过单笔上限"
         if dry:
             visit.warn(ctx, "演练：" + message + "，将退出商店挂机寻物")
             return
@@ -410,7 +416,7 @@ class ExperienceTask(FreeClickTask):
                 return None
             if current.layout.payable:
                 self.reader.read_cards(current)
-            if (current.problem or not current.selected or search.product == "商品名未读准"
+            if (current.problem or not current.selected or not search.product
                     or self.reader.product_name(current) != search.product):
                 return None
             return current.price(current.selected)
@@ -428,7 +434,7 @@ class ExperienceTask(FreeClickTask):
                 or monotonic() >= search.reopen_until or ctx.should_stop()):
             search.pending(ctx, "点击前商品或报价未通过复核")
             return
-        search.phase = "purchased"
+        search.phase = "awaiting_result"
         search.candidate = None
         if not self._click(ctx, scene, latest.buy):
             search.pending(ctx, "超时购买点击未执行")
