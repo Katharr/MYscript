@@ -23,6 +23,17 @@ class Quest:
     def demand(self):
         return self.ring, self.stage, self.item, self.needed
 
+    def matches(self, previous):
+        return bool(previous and self.demand == previous.demand and self.target == previous.target)
+
+    def progressed_from(self, origin):
+        if not origin:
+            return self.stage != "寻物"
+        return self.ring > origin.ring or (self.ring == origin.ring and self.stage != "寻物")
+
+    def confirms_fulfillment(self, previous):
+        return self.matches(previous) and previous.owned == self.owned >= self.needed
+
     def confirms_timeout(self, previous):
         return bool(self.stage == "寻物" and not self.target and self.minutes is None
                     and self.timeout_point and previous and previous.timeout_point

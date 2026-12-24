@@ -9,6 +9,8 @@ from uuid import uuid4
 from . import config
 
 HISTORY_ERRORS = (sqlite3.Error, OSError, ValueError, OverflowError)
+AFK_SUCCESS = "挂机成功"
+PURCHASE_SUCCESS = "购买成功"
 
 
 @dataclass(frozen=True)
@@ -30,9 +32,23 @@ class Record:
 
     @property
     def spent(self) -> int | None:
-        if self.result == "购买成功":
+        if self.result == PURCHASE_SUCCESS:
             return self.clicked_price
-        return 0 if self.result == "挂机成功" else None
+        return 0 if self.result == AFK_SUCCESS else None
+
+    def validate(self):
+        required_text = (self.search_id, self.created, self.role, self.result)
+        if (self.currency not in ("gold", "silver") or self.timed_out not in (0, 1)
+                or not all(isinstance(v, str) and v for v in required_text)
+                or not isinstance(self.item, str) or not isinstance(self.target, str)
+                or (self.product is not None and not isinstance(self.product, str))
+                or (self.ring is not None and not (isinstance(self.ring, int) and 1 <= self.ring <= 200))
+                or not all(isinstance(v, int) and v >= 0 for v in (self.price, self.elapsed))
+                or any(v is not None and (not isinstance(v, int) or v < 0)
+                       for v in (self.afk_seconds, self.clicked_price))
+                or (self.result == AFK_SUCCESS and (self.afk_seconds is None or self.timed_out))
+                or (self.result == PURCHASE_SUCCESS and not (self.timed_out and self.clicked_price))):
+            raise ValueError("寻物记录数据异常")
 
 
 @dataclass
@@ -57,9 +73,9 @@ def summarize(rows: list[Record]) -> Summary:
         if row.afk_seconds is not None:
             total.attempts += 1
             total.seconds += row.afk_seconds
-            if row.timed_out or row.result == "挂机成功":
+            if row.timed_out or row.result == AFK_SUCCESS:
                 total.resolved += 1
-            if row.result == "挂机成功":
+            if row.result == AFK_SUCCESS:
                 total.successes += 1
                 total.saved[row.currency] += row.price
     return total
@@ -70,6 +86,7 @@ class History:
         self.path = path or config.CONFIG_PATH.with_name("experience_history.sqlite3")
 
     def save(self, row: Record):
+        row.validate()
         with closing(sqlite3.connect(self.path, timeout=.2)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS searches (
                 search_id TEXT PRIMARY KEY, created TEXT, role TEXT, product TEXT,
@@ -84,7 +101,8 @@ class History:
                 ring=:ring, item=:item, target=:target, elapsed=:elapsed,
                 afk_seconds=:afk_seconds, result=:result,
                 timed_out=:timed_out, clicked_price=:clicked_price
-            WHERE result NOT IN ('挂机成功', '购买成功')""", asdict(row))
+            WHERE result NOT IN (:success, :purchase)""",
+                       dict(asdict(row), success=AFK_SUCCESS, purchase=PURCHASE_SUCCESS))
 
     def read(self) -> list[Record]:
         if not self.path.exists():
@@ -97,11 +115,6 @@ class History:
                 raise ValueError("寻物记录字段异常")
             for data in cursor:
                 row = Record(**data)
-                if (row.currency not in ("gold", "silver")
-                        or not all(isinstance(v, str) for v in (row.role, row.created, row.result))
-                        or not all(isinstance(v, int) and v >= 0 for v in (row.price, row.elapsed))
-                        or any(v is not None and (not isinstance(v, int) or v < 0)
-                               for v in (row.afk_seconds, row.clicked_price))):
-                    raise ValueError("寻物记录数据异常")
+                row.validate()
                 rows.append(row)
             return rows

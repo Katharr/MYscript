@@ -1,4 +1,5 @@
 import unittest
+from sqlite3 import connect
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -95,3 +96,12 @@ class HistoryPageTests(unittest.TestCase):
         self.page.show()
         self.assertIn("寻物记录读取失败", self.page.history_summary.text())
         self.assertEqual(History().path.read_bytes(), b"bad database")
+
+    def test_damaged_record_cannot_be_counted_as_a_timeout(self):
+        history = History()
+        history.save(Record("甲", None, "gold", 4607, afk_seconds=60))
+        with connect(history.path) as db:
+            db.execute("UPDATE searches SET timed_out='false', item=x'FFFF'")
+        db.close()
+        self.page.show()
+        self.assertIn("寻物记录读取失败", self.page.history_summary.text())

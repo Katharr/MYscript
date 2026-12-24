@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from time import monotonic
 
-from ..core import window as win
+from ..core import accounts, window as win
 from ..core.experience_history import Record
 from .base import register
 from .freeclick import FreeClickTask
@@ -156,6 +156,21 @@ class ExperienceTask(FreeClickTask):
                         search.interrupt(ctx, monotonic())
                     group.clear()
 
+    def _resolve_contexts(self, ctx, multi):
+        contexts = super()._resolve_contexts(ctx, multi)
+        # 仅用于显示。按原快照标注未知角色，不用序号选择或切换窗口。
+        targets = ctx.cfg.get("targets", {})
+        indices = targets.get("multi_indices") or []
+        for i, wctx in enumerate(contexts):
+            label = wctx.label if multi else ctx.window_labels([wctx.window])[0]
+            if label == accounts.fallback_label(i):
+                index = indices[i] if i < len(indices) else i
+                if not multi:
+                    index = targets.get("single_index", index)
+                label = accounts.fallback_label(index) + "（角色未知）"
+            wctx.label = label
+        return contexts
+
     def _ensure_contexts(self, ctx, contexts, multi):
         if self.searches or self.returns:
             for wctx in contexts:
@@ -197,8 +212,7 @@ class ExperienceTask(FreeClickTask):
                         return 0
                     del self.searches[hwnd]
                     search.returned(ctx, now)
-                    if search.quest and (search.record.afk_seconds is not None or
-                                         search.record.clicked_price is not None):
+                    if search.quest:
                         self.returns[hwnd] = search
                     ctx.log("寻物期间已点击「经验任务链」按钮，恢复经验链。", level="hit")
                     self._interruptible_sleep(ctx, self._jitter(after_click, ctx))
@@ -425,8 +439,7 @@ class ExperienceTask(FreeClickTask):
             return
         hwnd = self._window_key(ctx)
         now = monotonic()
-        role = ctx.label or ctx.window_labels([ctx.window])[0]
-        search = self.searches[hwnd] = Search(Record(role, name, shop.currency, price),
+        search = self.searches[hwnd] = Search(Record(ctx.label, name, shop.currency, price),
                                               shop.layout, now + 1, started_at=now,
                                               timeout_buy=self.timeout_buy)
         self.visits.pop(hwnd, None)
@@ -467,7 +480,7 @@ class ExperienceTask(FreeClickTask):
             return
         search.checkpoint(ctx, monotonic(), clicked_price=price, result="已点击，待确认")
         unit = CURRENCY[search.record.currency]
-        ctx.log(f"第{search.quest.ring}环「{search.quest.item}」寻物耗时 {search.elapsed} 秒，"
+        ctx.log(f"第{search.quest.ring}环「{search.quest.item}」超时前寻物耗时 {search.timeout_elapsed} 秒，"
                 f"{search.record.product} 原报价 {search.record.price:,} {unit}，最新 {price:,} {unit}，"
                 "已点击超时购买，结果未确认，不重复购买。")
 

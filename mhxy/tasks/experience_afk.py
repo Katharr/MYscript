@@ -4,7 +4,7 @@ from typing import Literal
 
 import cv2
 
-from ..core.experience_history import HISTORY_ERRORS, History, Record
+from ..core.experience_history import AFK_SUCCESS, HISTORY_ERRORS, PURCHASE_SUCCESS, History, Record
 from .experience_scene import Quest, current_map, main_visible, map_cards, marker, read_quest
 from .experience_shop import SIZE, Layout
 
@@ -26,7 +26,7 @@ class Search:
     started_at: float = 0
     timeout_buy: bool = False
     reopen_until: float = 0
-    elapsed: int = 0
+    timeout_elapsed: int = 0
     fulfilled: bool = False
     map_point: tuple | None = None
     origin: Quest | None = None
@@ -62,17 +62,23 @@ class Search:
 
     def finish(self, ctx, now):
         if self.record.clicked_price is not None:
-            self.checkpoint(ctx, now, result="购买成功")
+            self.checkpoint(ctx, now, result=PURCHASE_SUCCESS)
             ctx.log(f"第{self.record.ring}环已确认超时购买成功。", level="hit")
         elif self.record.afk_seconds is not None and not self.record.timed_out:
-            self.checkpoint(ctx, now, result="挂机成功")
-            ctx.log(f"第{self.record.ring}环挂机成功，已按原报价计入预计节省。", level="hit")
+            self.checkpoint(ctx, now, result=AFK_SUCCESS)
+            if not self.save_failed:
+                ctx.log(f"第{self.record.ring}环挂机成功，已按原报价计入预计节省。", level="hit")
+            else:
+                ctx.log(f"第{self.record.ring}环挂机成功，记录未保存。", level="warn")
         else:
-            self.checkpoint(ctx, now, result="已超时" if self.record.timed_out else "获取方式未知")
+            self.checkpoint(ctx, now, result="已超时" if self.record.timed_out else "已推进，来源未知")
 
     def returned(self, ctx, now):
         self.candidate = None
-        self.checkpoint(ctx, now)
+        if self.record.timed_out:
+            self.checkpoint(ctx, now)
+        else:
+            self.checkpoint(ctx, now, result="已点 NPC，待推进" if self.quest else "已点 NPC，环数未知")
         self.afk_at = None
 
     def confirm_return(self, ctx, scene, icons, now):
@@ -80,17 +86,22 @@ class Search:
         image = cv2.resize(scene.img, SIZE)
         current = read_quest(image) if main_visible(image, icons) else None
         previous, self.candidate = self.candidate, current
-        if not (current and previous and current.demand == previous.demand
-                and current.target == previous.target):
+        if not current or not current.matches(previous):
             return False
-        advanced = (current.ring > self.quest.ring or
-                    (current.ring == self.quest.ring and current.stage != "寻物"))
+        if current.demand == self.quest.demand and current.confirms_timeout(previous):
+            self.mark_timeout(ctx, now)
+            return self.record.clicked_price is None
         bought = (self.record.clicked_price is not None and current.demand == self.quest.demand
-                  and current.owned == previous.owned >= current.needed)
-        if advanced or bought:
+                  and current.confirms_fulfillment(previous))
+        if current.progressed_from(self.quest) or bought:
             self.finish(ctx, now)
             return True
         return False
+
+    def mark_timeout(self, ctx, now):
+        if not self.record.timed_out:
+            self.checkpoint(ctx, now, timed_out=True, result="已超时")
+            self.afk_at = None
 
     def interrupt(self, ctx, now):
         # 已经核实的超时和已发出的购买点击在停止后仍有意义。
@@ -121,7 +132,7 @@ class Search:
             return
         self.phase = "reopening"
         self.reopen_until = now + REOPEN_TIMEOUT
-        self.elapsed = int(now - self.started_at)
+        self.timeout_elapsed = int(now - self.started_at)
         self.next_check = now
         if ctx.should_stop() or ctx.mouse.click(*screen_point(scene, *current.timeout_point)) is False:
             self.pending(ctx, "右侧经验链点击未执行")
@@ -251,12 +262,12 @@ class Search:
     def observe(self, ctx, current: Quest, now, scene):
         previous, self.candidate = self.candidate, current
         since, self.candidate_at = self.candidate_at, now
-        confirmed = previous and previous.demand == current.demand and previous.target == current.target
+        confirmed = current.matches(previous)
         if self.phase == "reopening" and not current.confirms_timeout(previous):
             self.pending(ctx, "重新进店时寻物任务已变化")
         if self.origin is None and current.stage == "寻物":
             self.origin = current
-        if current.stage != "寻物" or (self.origin and current.ring > self.origin.ring):
+        if current.progressed_from(self.origin):
             if confirmed:
                 result = "超时购买后" if self.phase == "awaiting_result" else "寻物结束"
                 if self.record.afk_seconds is not None and not self.record.timed_out:
@@ -270,7 +281,7 @@ class Search:
             if self.timeout_buy:
                 self.pending(ctx, "寻物需求或地图与原任务不一致")
             return False
-        if self.phase == "awaiting_result" and confirmed and previous.owned == current.owned >= current.needed:
+        if self.phase == "awaiting_result" and current.confirms_fulfillment(previous):
             ctx.log(f"第{current.ring}环超时购买后确认物品已齐，恢复经验链。", level="hit")
             return True
         if self.phase in ("reopening", "awaiting_result"):
@@ -309,9 +320,7 @@ class Search:
                 ctx.log(f"第{current.ring}环「{current.item}」物品已齐，等待任务推进。")
             return False
         if current.confirms_timeout(previous):
-            if not self.record.timed_out:
-                self.checkpoint(ctx, now, timed_out=True, result="已超时")
-                self.afk_at = None
+            self.mark_timeout(ctx, now)
             if self.timeout_buy:
                 self.reopen(ctx, scene, current, now)
                 return False

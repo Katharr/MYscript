@@ -78,7 +78,8 @@ class AfkTests(unittest.TestCase):
         self.rows[id(image)] = ("", boxes)
         return image
 
-    def play(self, *frames, stop_during_ocr=False, map_confidence=.99, product_at=None):
+    def play(self, *frames, stop_during_ocr=False, map_confidence=.99, product_at=None,
+             labels=("甲", "乙")):
         mouse = Mock()
         ctx = TaskContext(self.cfg, lambda msg, level: self.logs.append(msg), mouse=mouse)
         steps = iter(frames)
@@ -110,7 +111,7 @@ class AfkTests(unittest.TestCase):
         windows = [SimpleNamespace(activate=lambda n=i: activate(n), rect=lambda: rect,
                                    _win=SimpleNamespace(_hWnd=i+1)) for i in range(count)]
         ctx.select_windows = lambda: windows
-        ctx.window_labels = lambda wins: ["甲", "乙"]
+        ctx.window_labels = lambda wins: labels
         with (patch("mhxy.core.window.grab_scene", side_effect=lambda *a: ScaledScene(rect, img=self.image)),
               patch("mhxy.core.accounts.recognize_boxes", side_effect=boxes),
               patch("mhxy.tasks.experience.monotonic", side_effect=lambda: self.now),
@@ -129,24 +130,50 @@ class AfkTests(unittest.TestCase):
         return self.frame(gold_title=(467, 150), gold_buy=(782, 656),
                           gold_coin=(363, 306), gold_need=(292, 270))
 
-    def test_afk_history_counts_from_map_click_until_confirmed_progress(self):
+    def afk_start(self):
         local = self.quest(location="瑶池西")
+        return [(0, self.shop), (1, local), (2, local), (3, self.panel()), (4, self.panel()), (5, local)]
+
+    def test_unidentified_selected_window_keeps_global_number_in_history(self):
+        self.cfg["targets"].update(single_index=1, multi_indices=[1], window_handles=[1])
+        self.play((0, self.shop), labels=("号1",))
+        row, = History().read()
+        self.assertEqual(row.role, "号2（角色未知）")
+        self.assertIn(row.role, "".join(self.logs))
+
+    def test_backward_ring_cannot_prove_afk_or_purchase(self):
+        backward = self.quest(ring=4, stage="上交", body=[])
+        self.play(*self.afk_start(), (10, backward), (15, backward))
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        expired = self.expired()
+        self.play((0, self.shop), (1, expired), (2, expired), (3, self.shop),
+                  (4, backward), (9, backward))
+        self.assertEqual([r.spent for r in History().read()], [None, None])
+
+    def test_afk_history_counts_from_map_click_until_confirmed_progress(self):
         advanced = self.quest(ring=55)
-        self.play((0, self.shop), (1, local), (2, local), (3, self.panel()), (4, self.panel()),
-                  (5, local), (10, advanced), (15, advanced), (20, advanced))
+        self.play(*self.afk_start(), (10, advanced), (15, advanced), (20, advanced))
         row, = History().read()
         self.assertEqual((row.role, row.ring, row.item, row.product, row.target),
                          ("甲", 54, "魔兽要诀", "火属性吸收", "瑶池西"))
         self.assertEqual((row.elapsed, row.afk_seconds, row.result, row.spent), (15, 11, "挂机成功", 0))
         self.assertEqual(summarize([row]).saved["gold"], 4607)
 
+    def test_timeout_seen_after_npc_is_read_only_and_excludes_later_savings(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        expired, advanced = self.expired(), self.quest(ring=55)
+        self.play(*self.afk_start(), (6, self.main), (7, expired), (8, expired),
+                  (9, advanced), (10, advanced))
+        row, = History().read()
+        self.assertEqual((row.result, row.spent, summarize([row]).rate), ("已超时", None, 0))
+        self.assertEqual(self.actions[3:], [(6, 832, 281)])
+
     def test_timeout_history_freezes_afk_time_and_only_charges_after_confirmation(self):
         self.cfg["tasks"]["experience"]["timeout_buy"] = True
-        local, expired = self.quest(location="瑶池西"), self.expired()
+        expired = self.expired()
         complete = self.quest(body=["帮毛驴张找到魔兽要诀（拥有1/1）"])
         self.price.side_effect = [4607, 4607, 4756, 4756] * 2
-        self.play((0, self.shop), (1, local), (2, local), (3, self.panel()), (4, self.panel()),
-                  (5, local), (10, expired), (11, expired), (12, self.shop), (13, complete))
+        self.play(*self.afk_start(), (10, expired), (11, expired), (12, self.shop), (13, complete))
         pending, = History().read()
         self.assertEqual((pending.afk_seconds, pending.clicked_price, pending.spent), (7, 4756, None))
         self.assertEqual(summarize([pending]).rate, 0)
@@ -168,10 +195,16 @@ class AfkTests(unittest.TestCase):
         self.assertIn("寻物记录保存失败", "".join(self.logs))
         self.assertEqual(History().path.read_bytes(), b"broken history")
 
+    def test_unsaved_afk_success_does_not_claim_it_was_counted(self):
+        History().path.write_bytes(b"broken history")
+        advanced = self.quest(ring=55)
+        self.play(*self.afk_start(), (10, advanced), (15, advanced))
+        self.assertIn("寻物记录保存失败", "".join(self.logs))
+        self.assertNotIn("计入预计节省", "".join(self.logs))
+
     def test_stop_and_dry_run_never_credit_afk_or_invent_a_cost(self):
         local = self.quest(location="瑶池西")
-        self.play((0, self.shop), (1, local), (2, local), (3, self.panel()), (4, self.panel()),
-                  (5, local), (19, local))
+        self.play(*self.afk_start(), (19, local))
         self.cfg["tasks"]["experience"]["dry_run"] = True
         self.play((0, self.shop))
         row, = History().read()
@@ -179,12 +212,10 @@ class AfkTests(unittest.TestCase):
         self.assertIsNone(summarize([row]).rate)
 
     def test_npc_click_waits_for_two_progress_frames_while_normal_steps_resume(self):
-        local = self.quest(location="瑶池西")
         advanced = self.quest(ring=55)
         for end in ([], [(10, advanced), (11, advanced)]):
             self.actions.clear()
-            self.play((0, self.shop), (1, local), (2, local), (3, self.panel()), (4, self.panel()),
-                      (5, local), (6, self.main), (7, self.frame(submit=(450, 500))),
+            self.play(*self.afk_start(), (6, self.main), (7, self.frame(submit=(450, 500))),
                       (8, advanced), (9, self.frame()), *end)
             self.assertEqual(self.actions[3:], [(6, 832, 281), (7, 460, 520)])
             rows = History().read()
@@ -483,6 +514,14 @@ class AfkTests(unittest.TestCase):
                   (4, complete), (5, complete), (6, self.main))
         self.assertEqual("".join(self.logs).count("物品已齐"), 1)
         self.assertEqual(self.actions, [(0, "f3"), (2, "f4"), (6, 832, 281)])
+
+    def test_fulfilled_before_map_click_finishes_without_credit_after_npc(self):
+        complete = self.quest(body=["帮毛驴张找到魔兽要诀（拥有1/1）"])
+        advanced = self.quest(ring=55)
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()), (3, complete),
+                  (4, complete), (6, self.main), (7, advanced), (8, advanced))
+        row, = History().read()
+        self.assertEqual((row.result, row.afk_seconds, row.spent), ("已推进，来源未知", None, None))
 
     def test_timeout_requotes_once_waits_through_delayed_shop_and_resumes_on_progress(self):
         self.cfg["tasks"]["experience"]["timeout_buy"] = True
