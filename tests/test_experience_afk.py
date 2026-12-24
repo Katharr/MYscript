@@ -70,7 +70,7 @@ class AfkTests(unittest.TestCase):
         self.rows[id(image)] = ("", boxes)
         return image
 
-    def play(self, *frames, stop_during_ocr=False):
+    def play(self, *frames, stop_during_ocr=False, map_confidence=.99):
         mouse = Mock()
         ctx = TaskContext(self.cfg, lambda msg, level: self.logs.append(msg), mouse=mouse)
         steps = iter(frames)
@@ -107,7 +107,11 @@ class AfkTests(unittest.TestCase):
               patch("mhxy.core.accounts.recognize_boxes", side_effect=boxes),
               patch("mhxy.tasks.experience.monotonic", side_effect=lambda: self.now),
               patch("mhxy.tasks.base.time") as clock):
-            self.line.side_effect = lambda roi: (self.rows.get(id(self.image), ("火属性吸收",))[0], .99)
+            def line(roi):
+                entry = self.rows.get(id(self.image))
+                return (entry[0], map_confidence) if entry else ("火属性吸收", .99)
+
+            self.line.side_effect = line
             clock.time.side_effect = iter(range(10000))
             self.assertEqual(ExperienceTask().run(ctx), "stopped", self.logs)
 
@@ -140,6 +144,27 @@ class AfkTests(unittest.TestCase):
         for word in ["第54环", "魔兽要诀", "0/1", "瑶池西", "18分钟"]:
             self.assertIn(word, "".join(self.logs))
         self.assertNotIn("瑶池北", "".join(self.logs))
+
+    def test_low_confidence_origin_allows_departure_but_never_confirms_arrival(self):
+        body = ["帮金銮殿守卫找到追星", "踏月(拥有0/1),在瑶池", "西击败怪物有概率获得",
+                "任务物品,剩余时间18分", "钟。", "玄武-战备(3/10)"]
+        origin = self.quest(ring=70, location="建邺城", body=body)
+        dest = self.quest(ring=70, location="瑶池西", body=body)
+        self.play((0, self.shop), (1, origin), (2, origin), (3, self.panel()), (4, self.panel()),
+                  (5, dest), (6, dest), map_confidence=.74)
+        self.assertEqual(self.actions, [(0, "f3"), (2, "f4"), (4, 353, 488)])
+        self.assertIn("第70环，需求「追星踏月」（拥有0/1），目标瑶池西，剩余18分钟", "".join(self.logs))
+        self.assertNotIn("已到达", "".join(self.logs))
+
+    def test_repeated_missing_controls_or_quest_warns_once_and_recovers(self):
+        covered = self.quest()
+        covered[200:270, :70] = 0  # 左侧商城不可见，仍能读出任务也不能发送挂机键。
+        unreadable = self.frame(task_tab=(800, 171), mall=(32, 236))
+        self.play((0, self.shop), *((t, covered) for t in range(1, 6)),
+                  *((t, unreadable) for t in range(6, 11)), (11, self.quest()), (12, self.quest()))
+        self.assertEqual(self.actions, [(0, "f3"), (12, "f4")])
+        self.assertEqual("".join(self.logs).count("未确认非战斗主界面"), 1)
+        self.assertEqual("".join(self.logs).count("未读准右侧经验链任务"), 1)
 
     def test_ocr_period_after_owned_count_still_starts_correct_map(self):
         frame = self.quest(ring=66, location="须弥海", body=[

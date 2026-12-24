@@ -4,7 +4,7 @@ from typing import Literal
 
 import cv2
 
-from .experience_scene import Quest, main_map, map_cards, marker, read_quest
+from .experience_scene import Quest, current_map, main_visible, map_cards, marker, read_quest
 from .experience_shop import SIZE, Layout
 
 
@@ -33,6 +33,19 @@ class Search:
     turns: int = 0
     misses: int = 0
     waiting: int = 0
+    read_problem: str = ""
+    read_failures: int = 0
+
+    def wait_for_read(self, ctx, reason):
+        self.candidate = None
+        if self.phase in ("closing", "fallback"):
+            if self.read_problem != reason:
+                self.read_problem = reason
+                self.read_failures = 0
+            self.read_failures += 1
+            if self.read_failures == 3:
+                ctx.log(f"寻物等待：{reason}，请检查遮挡和任务栏，脚本将继续复核。", level="warn")
+        return False
 
     def pending(self, ctx, reason):
         if self.phase != "pending":
@@ -48,7 +61,7 @@ class Search:
         if shop:
             self.candidate = None
             if shop.problem:
-                return False
+                return self.wait_for_read(ctx, "仍检测到商店，" + shop.problem)
             if self.phase == "closing" and shop.layout == self.layout and shop.currency == self.currency:
                 if not ctx.should_stop():
                     if ctx.mouse.right_click(*screen_point(scene, 475, 385)) is False:
@@ -67,17 +80,17 @@ class Search:
                     and marker(image, reader.icons, "afk_controls", 204, 579)):
                 self.choose_map(ctx, scene, image, now, reader.icons, self.quest.target)
             return False
-        location = main_map(image, reader.icons)
-        if not location:
-            self.candidate = None
-            return False
+        if not main_visible(image, reader.icons):
+            return self.wait_for_read(ctx, "未确认非战斗主界面")
         current = read_quest(image)
-        if not current or ctx.should_stop():
-            self.candidate = None
+        if ctx.should_stop():
             return False
-        if self.phase == "travelling" and self.quest and location == self.quest.target:
+        if not current:
+            return self.wait_for_read(ctx, "未读准右侧经验链任务")
+        self.read_failures = 0
+        if self.phase == "travelling" and self.quest and current_map(image) == self.quest.target:
             self.phase = "watching"
-            ctx.log(f"已到达{location}，每轮匹配经验任务链按钮，约每 5 秒复核任务栏。")
+            ctx.log(f"已到达{self.quest.target}，每轮匹配经验任务链按钮，约每 5 秒复核任务栏。")
             self.next_check = now + 5
         elif self.phase in ("opening", "travelling"):
             self.waiting += 1

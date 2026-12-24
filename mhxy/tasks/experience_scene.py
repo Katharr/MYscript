@@ -33,11 +33,14 @@ def marker(image, icons, key, x, y, margin=9, threshold=.78):
     return (left+hit[0], top+hit[1]) if hit else None
 
 
-def main_map(image, icons):
-    # Alt+G 在战斗中是捕捉。必须同时看到主界面两侧控件和左上角地图。
-    if not (marker(image, icons, "task_tab", 800, 171)
-            and marker(image, icons, "mall", 32, 236)):
-        return None
+def main_visible(image, icons):
+    # Alt+G 在战斗中是捕捉。必须同时看到主界面两侧控件，任务另按连续两帧核实。
+    return (marker(image, icons, "task_tab", 800, 171) is not None
+            and marker(image, icons, "mall", 32, 236) is not None)
+
+
+def current_map(image):
+    """仅用左上角地图名确认到达。出发地的名称不影响右侧任务指定的目的地。"""
     result = accounts.recognize_line(cv2.resize(image[75:106, 92:187], None, fx=2, fy=2,
                                                 interpolation=cv2.INTER_CUBIC))
     if result and result[1] >= .85 and re.fullmatch(r"[\u4e00-\u9fff]{2,9}", result[0].strip()):
