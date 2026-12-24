@@ -8,6 +8,7 @@ from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
 from mhxy.core import config as C
 from mhxy.qtui.main import get_application
+from mhxy.qtui.experience_page import ExperiencePage
 from mhxy.qtui.window import MainWindow
 from mhxy.qtui.role_strip import WindowState
 
@@ -62,6 +63,7 @@ class WorkspaceV3Tests(unittest.TestCase):
         original = copy.deepcopy(self.cfg["tasks"]["freeclick"])
         self.window.show_page("experience")
         page = self.window.stack.currentWidget()
+        assert isinstance(page, ExperiencePage)
         gold, gold_unlimited = page.limits["gold"]
         silver, silver_unlimited = page.limits["silver"]
         self.assertFalse(page.live_mode.isChecked())

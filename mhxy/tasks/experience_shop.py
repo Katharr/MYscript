@@ -1,5 +1,5 @@
 """经验链商店。布局只负责定位，价格和币种始终来自同一行。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 
@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from ..core import accounts, vision
+from .experience_scene import marker
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "experience"
 SIZE = (951, 771)
@@ -102,10 +103,13 @@ class Shop:
             return None
         return read_amount(self.image[y-14:y+14, x+17:x+17+width])
 
+    def name_image(self, card):
+        x, y = card.pos
+        return self.image[y-50:y-14, x-17:x+card.width]
+
     def name_patch(self, card):
         # 只取名称的深色笔画，选中背景变化不影响比对。
-        x, y = card.pos
-        return self.image[y-50:y-14, x-17:x+card.width, 2] < 165
+        return self.name_image(card)[:, :, 2] < 165
 
 
 def parse_amount(text):
@@ -152,7 +156,8 @@ def same_name(a, b):
 
 class ShopReader:
     def __init__(self):
-        self.icons = {path.stem: vision.load_template(str(path)) for path in ASSETS.glob("*.png")}
+        self.icons = {path.stem: icon for path in ASSETS.glob("*.png")
+                      if (icon := vision.load_template(str(path))) is not None}
         # 31 像素角标中只有斜带是固定图案。左上是卡片边框，右下是每件商品自己的图。
         self.need_masks = {}
         for key in NEED_ICONS:
@@ -161,20 +166,15 @@ class ShopReader:
                 diagonal = np.indices(icon.shape[:2]).sum(axis=0)
                 self.need_masks[key] = ((diagonal >= 16) & (diagonal < 39)).astype("uint8")
 
-    def missing(self):
-        keys = {"silver_coin", "silver_small", "silver_card", "gold_coin"}
+    def missing(self, extra=()):
+        keys = {"silver_coin", "silver_small", "silver_card", "gold_coin", *extra}
         for layout in LAYOUTS:
             keys.update((layout.marker, layout.button))
         return sorted(k for k in keys if self.icons.get(k) is None)
 
     def _locate(self, image, key, center, margin=6, threshold=.82):
-        template = self.icons[key]
-        h, w = template.shape[:2]
         x, y = center
-        left, top = max(0, x-w//2-margin), max(0, y-h//2-margin)
-        roi = image[top:y+h//2+margin+1, left:x+w//2+margin+1]
-        hit = vision.match(roi, template, threshold)
-        return (left+hit[0], top+hit[1]) if hit else None
+        return marker(image, self.icons, key, x, y, margin, threshold)
 
     def _coin(self, image, pos):
         # 卡片边框和商品图在不同窗口缩放下会让币标中心偏移数像素。
@@ -186,7 +186,7 @@ class ShopReader:
         gold = self._locate(image, "gold_coin", pos, margin, .78)
         if bool(silver) == bool(gold):
             return None, pos
-        return ("silver", silver) if silver else ("gold", gold)
+        return ("silver", silver) if silver else ("gold", gold or pos)
 
     def _has_need(self, image, x, y):
         """仅在本卡片角标位置匹配「需求」文字，纯色区的无效分数一律拒绝。"""
@@ -218,7 +218,7 @@ class ShopReader:
     def _shop(self, image, layout, anchor):
         dx, dy = anchor[0]-layout.anchor[0], anchor[1]-layout.anchor[1]
         buy = self._locate(image, layout.button, (layout.buy[0]+dx, layout.buy[1]+dy), 12, .80)
-        shop = Shop(layout, image, buy, [], (dx, dy))
+        shop = Shop(layout, image, buy or (), [], (dx, dy))
         if not buy:
             shop.problem = "未核实购买按钮"
             return shop
@@ -255,6 +255,23 @@ class ShopReader:
                     vision.match(cv2.copyMakeBorder(ink, 2, 2, 2, 2, cv2.BORDER_CONSTANT), one, .70)):
                 shop.problem = "购买数量未确认是 1"
                 return
+        self._scan_cards(shop)
+
+    def product_name(self, shop: Shop):
+        """超限后只记录唯一高亮的商品，不套用补买数量要求，不改变核价结果。"""
+        if shop.layout.payable:
+            shop = replace(shop, cards=[])
+            self._scan_cards(shop)
+        card = shop.selected
+        if card and not shop.problem:
+            result = accounts.recognize_line(cv2.resize(shop.name_image(card), None, fx=2, fy=2))
+            if result and result[1] >= .85 and re.fullmatch(r"[\u4e00-\u9fff·]+", result[0].strip()):
+                return result[0].strip()
+        return "商品名未读准"
+
+    def _scan_cards(self, shop):
+        image, layout = shop.image, shop.layout
+        dx, dy = shop.offset
         x0, y0, col, row, rows, _, _, width = layout.grid
         for i in range(rows):
             for j in range(2):

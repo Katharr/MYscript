@@ -28,6 +28,7 @@ import os
 import re
 import threading
 import time
+from typing import NamedTuple
 
 import cv2
 
@@ -522,7 +523,16 @@ def _get_ocr_engine():
     return _ocr_engine
 
 
-def recognize_boxes(image):
+class TextBox(NamedTuple):
+    text: str
+    confidence: float
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+def recognize_boxes(image) -> list[TextBox]:
     """放大小字识别，返回原图坐标的 (文字, 置信度, 中心 x, 中心 y, 宽, 高)。"""
     engine = _get_ocr_engine()
     if engine is None or not image.size:
@@ -534,9 +544,9 @@ def recognize_boxes(image):
         boxes = []
         for points, text, confidence in result or []:
             xs, ys = zip(*points)
-            boxes.append((str(text), float(confidence),
-                          round((max(xs)+min(xs))/4), round((max(ys)+min(ys))/4),
-                          round((max(xs)-min(xs))/2), round((max(ys)-min(ys))/2)))
+            boxes.append(TextBox(str(text), float(confidence),
+                                 round((max(xs)+min(xs))/4), round((max(ys)+min(ys))/4),
+                                 round((max(xs)-min(xs))/2), round((max(ys)-min(ys))/2)))
         return boxes
     except Exception:
         return []

@@ -19,13 +19,17 @@ class Quest:
     minutes: int | None = None
 
 
-def marker(image, icons, key, x, y, margin=9):
+AFK_ICONS = ("task_tab", "mall", "afk", "afk_controls", "afk_left", "afk_right")
+
+
+def marker(image, icons, key, x, y, margin=9, threshold=.78):
     icon = icons.get(key)
     if icon is None:
         return None
     h, w = icon.shape[:2]
-    left, top = x-w//2-margin, y-h//2-margin
-    hit = vision.match(image[top:top+h+2*margin, left:left+w+2*margin], icon, .78)
+    left, top = max(0, x-w//2-margin), max(0, y-h//2-margin)
+    roi = image[top:y+h//2+margin+1, left:x+w//2+margin+1]
+    hit = vision.match(roi, icon, threshold)
     return (left+hit[0], top+hit[1]) if hit else None
 
 
@@ -42,15 +46,15 @@ def main_map(image, icons):
 
 def task_rows(image):
     lines = []
-    for text, confidence, x, y, w, h in sorted(
-            accounts.recognize_boxes(image[237:526, 740:]), key=lambda b: (b[3], b[2])):
-        if confidence < .80 or h < 10:
+    boxes = accounts.recognize_boxes(image[237:526, 740:])
+    for box in sorted(boxes, key=lambda b: (b.y, b.x)):
+        if box.confidence < .80 or box.height < 10:
             continue
-        text = "".join(unicodedata.normalize("NFKC", text).split())
-        if lines and abs(y-lines[-1][0]) < 7:
-            lines[-1][1].append((x, text))
+        text = "".join(unicodedata.normalize("NFKC", box.text).split())
+        if lines and abs(box.y-lines[-1][0]) < 7:
+            lines[-1][1].append((box.x, text))
         else:
-            lines.append((y, [(x, text)]))
+            lines.append((box.y, [(box.x, text)]))
     return [(y, "".join(t for x, t in sorted(parts))) for y, parts in lines]
 
 
@@ -79,8 +83,10 @@ def read_quest(image):
     item = re.search(r"找到([\u4e00-\u9fff·]{1,12})\(?拥有(\d+)/(\d+)\)?", body)
     if not item or not 0 < int(item[3]) <= 99:
         return None
-    target = re.search(r"在([\u4e00-\u9fff]{2,9}?)击败", body)
-    minutes = re.search(r"剩余时间:?(\d{1,2})分钟", body)
+    # 只接受紧跟拥有数量的寻物说明，不能跳过无环数的相邻标题去找地图或时间。
+    target = re.match(r"[,。]?在([\u4e00-\u9fff]{2,9}?)击败", body[item.end():])
+    minutes = re.match(r"(?:怪物(?:有概率获得任务物品)?)?[,。]?剩余时间:?(\d{1,2})分钟",
+                       body[item.end()+target.end():]) if target else None
     return Quest(ring, stage, item[1], int(item[2]), int(item[3]),
                  target[1] if target else "", int(minutes[1]) if minutes else None)
 

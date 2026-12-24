@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from mhxy.core.accounts import TextBox
 from mhxy.core.config import DEFAULT_CONFIG
 from mhxy.core.context import TaskContext
 from mhxy.core.window import ScaledScene
@@ -14,6 +15,10 @@ from mhxy.tasks.experience_shop import ShopReader, SIZE
 
 
 class AfkTests(unittest.TestCase):
+    now: float
+    index: int
+    image: np.ndarray
+
     def setUp(self):
         self.cfg = copy.deepcopy(DEFAULT_CONFIG)
         self.cfg["tasks"]["experience"].update(auto_afk=True, dry_run=False, gold_limit=4000)
@@ -49,6 +54,7 @@ class AfkTests(unittest.TestCase):
         image = np.full((771, 951, 3), 240, dtype="uint8")
         for key, (x, y) in icons.items():
             icon = self.icons[key]
+            assert icon is not None
             h, w = icon.shape[:2]
             image[y-h//2:y-h//2+h, x-w//2:x-w//2+w] = icon
         return image
@@ -85,7 +91,7 @@ class AfkTests(unittest.TestCase):
         def boxes(roi):
             if stop_during_ocr and self.now == 2:
                 ctx.stop()
-            return self.rows[id(self.image)][1]
+            return [TextBox(*row) for row in self.rows.get(id(self.image), ("", []))[1]]
 
         mouse.send_hotkey.side_effect = lambda keys: record(*keys)
         mouse.right_click.side_effect = lambda x, y: record("right", x, y)
@@ -110,6 +116,20 @@ class AfkTests(unittest.TestCase):
         self.assertIn("火属性吸收", "".join(self.logs))
         self.assertIn("4,607 金币", "".join(self.logs))
 
+    def test_price_change_during_close_cannot_stall_forever(self):
+        self.price.side_effect = [4607, 4607, 4700, 4700]
+        self.play((0, self.shop), (1, self.shop), (2, self.shop))
+        self.assertIn("寻物待处理", "".join(self.logs))
+        self.assertEqual(self.actions, [(0, "f3"), (1, "right", 485, 405)])
+
+    def test_pharmacy_logs_highlighted_product_even_without_single_quantity(self):
+        pharmacy = self.frame(total=(635, 487), shop_buy=(750, 600),
+                              silver_coin=(672, 487), silver_card=(190, 262))
+        pharmacy[216:246, 178:286] = (113, 216, 253)
+        self.cfg["tasks"]["experience"]["silver_limit"] = 3000
+        self.play((0, pharmacy))
+        self.assertIn("火属性吸收 报价 4,607 银币", "".join(self.logs))
+
     def test_confirm_only_own_quest_on_main_screen_before_afk(self):
         adjacent = self.quest(body=["帮毛驴张找到魔兽要诀（", "拥有0/1）",
                                     "玄武-战备（3/10）", "在瑶池北击败怪物，剩余时间12分钟"])
@@ -118,6 +138,13 @@ class AfkTests(unittest.TestCase):
         self.assertEqual(self.actions, [(0, "f3"), (4, "f4")])
         for word in ["第54环", "魔兽要诀", "0/1", "瑶池西", "18分钟"]:
             self.assertIn(word, "".join(self.logs))
+        self.assertNotIn("瑶池北", "".join(self.logs))
+
+    def test_next_heading_without_progress_cannot_supply_map_or_time(self):
+        other = self.quest(body=["帮毛驴张找到魔兽要诀（", "拥有0/1）", "每日活动",
+                                 "在瑶池北击败怪物，剩余时间12分钟"])
+        self.play((0, self.shop), (1, other), (2, other))
+        self.assertEqual(self.actions, [(0, "f3")])
         self.assertNotIn("瑶池北", "".join(self.logs))
 
     def test_same_map_still_starts_once_and_waits_for_panel_to_close(self):
@@ -146,6 +173,15 @@ class AfkTests(unittest.TestCase):
                          [[79, 380], [79, 380], [888, 380], [888, 380]])
         self.assertIn("未找到瑶池西", "".join(self.logs))
 
+    def test_one_missing_arrow_does_not_change_direction(self):
+        page = self.panel(["瑶池东", "瑶池南", "瑶池北"])
+        masked = page.copy()
+        masked[320:400, 45:95] = 0
+        self.rows[id(masked)] = self.rows[id(page)]
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
+                  (3, page), (4, masked), (5, page), (6, page))
+        self.assertEqual([action[1:] for action in self.actions[2:]], [(79, 380)])
+
     def test_advance_needs_two_checks_and_resumes_only_on_next_round(self):
         local = self.quest(location="瑶池西", minutes=17)
         for advanced in [self.quest(ring=55), self.quest(stage="上交", body=[])]:
@@ -166,11 +202,25 @@ class AfkTests(unittest.TestCase):
         self.assertIn("寻物待处理", "".join(self.logs))
         self.assertEqual(len(self.actions), 3)
 
+    def test_progress_during_close_never_sends_old_quote_to_new_quest(self):
+        for first, advanced in [(self.quest(), self.quest(ring=55)),
+                                (self.quest(stage="上交"), self.quest(stage="上交"))]:
+            self.actions.clear()
+            self.play((0, self.shop), (1, first), (2, advanced), (3, advanced), (4, self.main))
+            self.assertNotIn((3, "f4"), self.actions)
+            self.assertIn((4, 832, 281), self.actions)
+
     def test_missing_time_rechecked_then_pending_and_no_purchase(self):
         expired = self.quest(body=["帮毛驴张找到魔兽要诀（", "拥有0/1）"])
         self.play((0, self.shop), (1, expired), (2, expired), (8, self.shop))
         self.assertEqual(self.actions, [(0, "f3")])
         self.assertIn("寻物待处理", "".join(self.logs))
+
+    def test_transient_short_time_needs_confirmation(self):
+        self.play((0, self.shop), (1, self.quest(minutes=1)), (2, self.quest()),
+                  (3, self.quest()), (62, self.panel()), (63, self.panel()))
+        self.assertIn((63, 353, 488), self.actions)
+        self.assertNotIn("寻物待处理", "".join(self.logs))
 
     def test_other_window_buys_at_silver_limit_while_first_is_searching(self):
         self.cfg["targets"]["multi"] = True

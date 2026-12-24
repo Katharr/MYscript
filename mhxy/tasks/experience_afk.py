@@ -1,26 +1,11 @@
 """一次超限寻物只属于一个窗口。每轮最多发一个动作，不在窗口内等待。"""
 from dataclasses import dataclass
+from typing import Literal
 
 import cv2
-import re
 
-from ..core import accounts
 from .experience_scene import Quest, main_map, map_cards, marker, read_quest
-from .experience_shop import SIZE, Shop
-
-
-def product_name(shop: Shop, reader):
-    if shop.layout.payable:
-        reader.read_cards(shop)
-    card = shop.selected
-    if not card or shop.problem:
-        return "商品名未读准"
-    x, y = card.pos
-    roi = shop.image[y-50:y-14, x-17:x+card.width]
-    result = accounts.recognize_line(cv2.resize(roi, None, fx=2, fy=2))
-    if result and result[1] >= .85 and re.fullmatch(r"[\u4e00-\u9fff·]+", result[0].strip()):
-        return result[0].strip()
-    return "商品名未读准"
+from .experience_shop import SIZE, Layout
 
 
 def screen_point(scene, x, y):
@@ -33,10 +18,13 @@ class Search:
     product: str
     price: int
     currency: str
+    layout: Layout
     next_check: float
-    phase: str = "closing"
+    phase: Literal["closing", "fallback", "opening", "travelling", "watching", "pending"] = "closing"
+    first_ring: int | None = None
     quest: Quest | None = None
     candidate: Quest | None = None
+    candidate_at: float = 0
     deadline: float | None = None
     page: tuple = ()
     before_turn: tuple = ()
@@ -59,16 +47,18 @@ class Search:
             self.next_check = now + 5
         if shop:
             self.candidate = None
-            if (self.phase in ("closing", "fallback") and not shop.problem
-                    and shop.currency == self.currency and shop.price(shop.selected) == self.price
-                    and not ctx.should_stop()):
-                if self.phase == "closing":
-                    ctx.mouse.right_click(*screen_point(scene, 475, 385))
+            if shop.problem:
+                return False
+            if self.phase == "closing" and shop.layout == self.layout and shop.currency == self.currency:
+                if not ctx.should_stop():
+                    if ctx.mouse.right_click(*screen_point(scene, 475, 385)) is False:
+                        self.pending(ctx, "右键未执行")
+                        return False
                     ctx.log("商店仍在，尝试右键退出。")
                     self.phase = "fallback"
                     self.next_check = now + 1
-                else:
-                    self.pending(ctx, "商店未关闭")
+            else:
+                self.pending(ctx, "商店未关闭或已变化")
             return False
         image = cv2.resize(scene.img, SIZE)
         if marker(image, reader.icons, "afk", 475, 146):
@@ -100,7 +90,9 @@ class Search:
             self.pending(ctx, "寻物时间已用尽")
             return
         cards = map_cards(image)
-        page = tuple((x, name) for x, y, name in cards)
+        left = marker(image, icons, "afk_left", 69, 360)
+        right = marker(image, icons, "afk_right", 878, 360)
+        page = (tuple((x, name) for x, y, name in cards), bool(left), bool(right))
         previous, self.page = self.page, page
         if ctx.should_stop():
             return
@@ -125,8 +117,6 @@ class Search:
         # 同一页点两次仍未变化才认作边界。向右时允许经过起始页。
         names = tuple(name for x, y, name in cards)
         self.unchanged = self.unchanged + 1 if names == self.before_turn else 0
-        left = marker(image, icons, "afk_left", 69, 360)
-        right = marker(image, icons, "afk_right", 878, 360)
         if self.direction == "left" and (not left or self.unchanged >= 2 or self.turns >= 12):
             self.direction = "right"
             self.unchanged = 0
@@ -147,25 +137,32 @@ class Search:
 
     def observe(self, ctx, current: Quest, now):
         previous, self.candidate = self.candidate, current
+        since, self.candidate_at = self.candidate_at, now
         confirmed = previous and (previous.ring, previous.stage, previous.item, previous.target) == (
             current.ring, current.stage, current.item, current.target)
-        if self.quest and (current.ring > self.quest.ring or
-                           (current.ring == self.quest.ring and current.stage != "寻物")):
+        if self.first_ring is None and current.stage == "寻物":
+            self.first_ring = current.ring
+        if current.stage != "寻物" or (self.first_ring and current.ring > self.first_ring):
             if confirmed:
-                ctx.log(f"第{self.quest.ring}环寻物成功，已推进至第{current.ring}环"
+                ctx.log(f"寻物成功，已推进至第{current.ring}环"
                         f"「{current.stage}」，恢复经验链。", level="hit")
                 return True
             return False
-        if current.stage != "寻物":
+        if current.ring != self.first_ring:
             return False
         if self.quest and (current.ring != self.quest.ring or current.item != self.quest.item
                            or (current.target and current.target != self.quest.target)):
             return False
-        if current.minutes:
-            end = now + min(20, current.minutes)*60
-            self.deadline = min(self.deadline, end) if self.deadline is not None else end
         if not previous or not confirmed:
             return False
+        if current.minutes and previous.minutes:
+            # 两次有效读数才收紧期限，按第一帧计时；跨分钟或切窗不会延长。
+            if not 0 <= previous.minutes-current.minutes <= 1 + int((now-since)/60):
+                return False
+            end = min(since + min(20, previous.minutes)*60, now + current.minutes*60)
+            self.deadline = min(self.deadline, end) if self.deadline is not None else end
+            if now >= self.deadline:
+                self.pending(ctx, "寻物时间已用尽")
         if self.quest is None:
             self.quest = current
             ctx.log(f"第{current.ring}环，需求「{current.item}」（拥有{current.owned}/{current.needed}），"

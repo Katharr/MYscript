@@ -5,7 +5,8 @@ from time import monotonic
 from ..core import window as win
 from .base import register
 from .freeclick import FreeClickTask
-from .experience_afk import Search, product_name, screen_point
+from .experience_afk import Search, screen_point
+from .experience_scene import AFK_ICONS
 from .experience_shop import ASSETS, SIZE, Layout, Shop, ShopReader, same_name
 
 STEPS = (("battle", "开始战斗"), ("chain", "经验任务链"), ("submit", "上交"))
@@ -45,6 +46,10 @@ def valid_limit(limit):
     return limit is None or (type(limit) is int and 0 <= limit <= 999_999_999)
 
 
+def over_limit(price, limit):
+    return valid_limit(limit) and limit is not None and limit > 0 and price is not None and price > limit
+
+
 def check_limit(currency, price, limit):
     unit = CURRENCY[currency]
     if not valid_limit(limit):
@@ -55,7 +60,7 @@ def check_limit(currency, price, limit):
         return ""
     if price is None:
         return f"{unit}金额未读准"
-    if price > limit:
+    if over_limit(price, limit):
         return f"{price:,} {unit}超过单笔上限 {limit:,}，请自行购买或前往地图获取"
     return ""
 
@@ -64,6 +69,7 @@ def check_limit(currency, price, limit):
 class ExperienceTask(FreeClickTask):
     name = "experience"
     title = "经验链"
+    searches: dict[int, Search] | None = None
     description = "按原顺序循环点击，按单笔上限购买当前选中商品"
     BUILTIN_TEMPLATES = {"exp_" + key: str(ASSETS / (key + ".png")) for key, _ in STEPS}
     CALIBRATION = {"regions": [], "templates": [
@@ -105,9 +111,9 @@ class ExperienceTask(FreeClickTask):
         for key, unit in CURRENCY.items():
             if not valid_limit(tc.get(key + "_limit", -1)):
                 problems.append(f"{unit}单笔上限无效，请重新设置")
-        missing = ShopReader().missing()
+        missing = ShopReader().missing(AFK_ICONS if tc.get("auto_afk") is True else ())
         if missing:
-            problems.append("商店识别图缺失：" + "、".join(missing))
+            problems.append("经验链识别图缺失：" + "、".join(missing))
         return not problems, problems
 
     def run(self, ctx):
@@ -257,8 +263,6 @@ class ExperienceTask(FreeClickTask):
             return
         self._buy(ctx, visit, updated, False, expected_price=price)
 
-    searches: dict[int, Search] | None = None
-
     def _start_search(self, ctx, visit, shop, price, dry):
         unit = CURRENCY[shop.currency]
         _, latest = self._read(ctx)
@@ -266,7 +270,7 @@ class ExperienceTask(FreeClickTask):
                 or latest.currency != shop.currency or latest.price(latest.selected) != price):
             visit.recheck(ctx, "超限报价未确认")
             return
-        name = product_name(latest, self.reader)
+        name = self.reader.product_name(latest)
         message = f"{name} 报价 {price:,} {unit}超过单笔上限"
         if dry:
             visit.warn(ctx, "演练：" + message + "，将退出商店挂机寻物")
@@ -274,7 +278,7 @@ class ExperienceTask(FreeClickTask):
         if ctx.should_stop() or self.searches is None:
             return
         hwnd = self._window_key(ctx)
-        self.searches[hwnd] = Search(name, price, shop.currency, monotonic() + 1)
+        self.searches[hwnd] = Search(name, price, shop.currency, shop.layout, monotonic() + 1)
         self.visits.pop(hwnd, None)
         ctx.log(message + "，暂停常规点击，退出商店寻物。")
         ctx.send_hotkey("close_panel")
@@ -285,8 +289,7 @@ class ExperienceTask(FreeClickTask):
         limit = self.limits[shop.currency]
         reason = check_limit(shop.currency, price, limit)
         if reason:
-            if (self.searches is not None and not visit.attempts and valid_limit(limit)
-                    and limit and price is not None and price > limit):
+            if self.searches is not None and not visit.attempts and over_limit(price, limit):
                 self._start_search(ctx, visit, shop, price, dry)
             elif visit.attempts:
                 visit.hold(ctx, reason)
