@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from ..core import window as win
+from ..core.experience_history import Record
 from .base import register
 from .freeclick import FreeClickTask
 from .experience_afk import Search, screen_point
@@ -142,26 +143,34 @@ class ExperienceTask(FreeClickTask):
         self.reader = ShopReader()
         self.visits = {}
         self.searches = {} if tc.get("auto_afk") is True else None
+        self.returns: dict[int, Search] = {}
         self.timeout_buy = tc.get("timeout_buy") is True
         ctx.log("经验链单笔上限：" + "，".join(
             CURRENCY[k] + ("无上限" if v is None else str(v)) for k, v in self.limits.items()))
         try:
             return self._run_loop(ctx)
         finally:
-            if self.searches:
-                self.searches.clear()
+            for group in (self.searches, self.returns):
+                if group:
+                    for search in group.values():
+                        search.interrupt(ctx, monotonic())
+                    group.clear()
 
     def _ensure_contexts(self, ctx, contexts, multi):
-        if self.searches:
+        if self.searches or self.returns:
             for wctx in contexts:
                 if wctx.window.rect() is None:
-                    self.searches.pop(self._window_key(wctx), None)
+                    hwnd = self._window_key(wctx)
+                    search = self.searches.pop(hwnd, None) or self.returns.pop(hwnd, None)
+                    if search:
+                        search.interrupt(wctx, monotonic())
         active = super()._ensure_contexts(ctx, contexts, multi)
-        if self.searches and active is not contexts:
+        if (self.searches or self.returns) and active is not contexts:
             # 重新枚举后移除失效的目标，防止句柄复用时继承旧环的报价。
             remaining = {self._window_key(wctx) for wctx in active}
-            for hwnd in self.searches.keys() - remaining:
-                del self.searches[hwnd]
+            for group in (self.searches, self.returns):
+                for hwnd in group.keys() - remaining:
+                    group.pop(hwnd).interrupt(ctx, monotonic())
         return active
 
     def _click_one_round(self, ctx, items, regions, threshold, after_click, dry_run):
@@ -187,6 +196,10 @@ class ExperienceTask(FreeClickTask):
                     if ctx.should_stop() or ctx.mouse.click(*button) is False:
                         return 0
                     del self.searches[hwnd]
+                    search.returned(ctx, now)
+                    if search.quest and (search.record.afk_seconds is not None or
+                                         search.record.clicked_price is not None):
+                        self.returns[hwnd] = search
                     ctx.log("寻物期间已点击「经验任务链」按钮，恢复经验链。", level="hit")
                     self._interruptible_sleep(ctx, self._jitter(after_click, ctx))
                     return 1
@@ -194,12 +207,13 @@ class ExperienceTask(FreeClickTask):
                 self._timeout_purchase(ctx, search, shop)
             elif now >= search.next_check and search.step(ctx, scene, shop, now, self.reader):
                 del self.searches[hwnd]
+                search.finish(ctx, now)
             return 0
         if self._purchase(ctx, dry_run):
             return 0
         hits = super()._click_one_round(ctx, items, regions, threshold, after_click, dry_run)
         if hits and not dry_run and not ctx.should_stop():
-            self._purchase(ctx, dry_run)
+            self._purchase(ctx, dry_run, after_hit=True)
         return hits
 
     def _chain_button(self, ctx, scene, items, threshold):
@@ -233,10 +247,19 @@ class ExperienceTask(FreeClickTask):
     def _window_key(ctx):
         return getattr(getattr(ctx.window, "_win", None), "_hWnd", None) or id(ctx.window)
 
-    def _purchase(self, ctx, dry):
+    def _purchase(self, ctx, dry, *, after_hit=False):
         """购买、等待结果或处理无高亮摊位时返回 True，避免点击背景流程图。"""
         hwnd = self._window_key(ctx)
         scene, shop = self._read(ctx)
+        if self.searches is not None and hwnd in self.returns:
+            search = self.returns[hwnd]
+            if shop:
+                self.returns.pop(hwnd).interrupt(ctx, monotonic())
+            elif scene is None:
+                search.candidate = None
+            elif not after_hit and not ctx.should_stop():
+                if search.confirm_return(ctx, scene, self.reader.icons, monotonic()):
+                    del self.returns[hwnd]
         visit = self.visits.get(hwnd)
         if visit and (not shop or not shop.unselected_stall):
             visit.stall = None
@@ -402,22 +425,25 @@ class ExperienceTask(FreeClickTask):
             return
         hwnd = self._window_key(ctx)
         now = monotonic()
-        self.searches[hwnd] = Search(name, price, shop.currency, shop.layout, now + 1,
-                                     started_at=now, timeout_buy=self.timeout_buy)
+        role = ctx.label or ctx.window_labels([ctx.window])[0]
+        search = self.searches[hwnd] = Search(Record(role, name, shop.currency, price),
+                                              shop.layout, now + 1, started_at=now,
+                                              timeout_buy=self.timeout_buy)
         self.visits.pop(hwnd, None)
         ctx.log(message + "，暂停常规点击，退出商店寻物。")
         ctx.send_hotkey("close_panel")
+        search.checkpoint(ctx, now)
 
     def _timeout_purchase(self, ctx, search, shop):
         """商店挡住任务栏，仅接受刚从该环打开、两帧一致的原商品。绝不进入普通补买。"""
         def quote(current):
             if (not current or current.problem or current.layout != search.layout
-                    or current.currency != search.currency or not current.buy):
+                    or current.currency != search.record.currency or not current.buy):
                 return None
             if current.layout.payable:
                 self.reader.read_cards(current)
-            if (current.problem or not current.selected or not search.product
-                    or self.reader.product_name(current) != search.product):
+            if (current.problem or not current.selected or not search.record.product
+                    or self.reader.product_name(current) != search.record.product):
                 return None
             return current.price(current.selected)
 
@@ -439,9 +465,10 @@ class ExperienceTask(FreeClickTask):
         if not self._click(ctx, scene, latest.buy):
             search.pending(ctx, "超时购买点击未执行")
             return
-        unit = CURRENCY[search.currency]
+        search.checkpoint(ctx, monotonic(), clicked_price=price, result="已点击，待确认")
+        unit = CURRENCY[search.record.currency]
         ctx.log(f"第{search.quest.ring}环「{search.quest.item}」寻物耗时 {search.elapsed} 秒，"
-                f"{search.product} 原报价 {search.price:,} {unit}，最新 {price:,} {unit}，"
+                f"{search.record.product} 原报价 {search.record.price:,} {unit}，最新 {price:,} {unit}，"
                 "已点击超时购买，结果未确认，不重复购买。")
 
     def _buy(self, ctx, visit, shop, dry, expected_price=None):

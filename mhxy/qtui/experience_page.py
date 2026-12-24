@@ -1,9 +1,12 @@
 """经验链的独立配置，沿用任务运行栏、标定和保存护栏。"""
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from ..core import config as cfg_mod
+from ..core.experience_history import HISTORY_ERRORS, History, summarize
 from ..tasks.experience import CURRENCY, ExperienceTask, valid_limit
 from .inventory_panel import _ConfigTaskPage
+from .experience_history import HistoryDialog, summary_text
 from .widgets import SpinBox
 
 
@@ -42,6 +45,19 @@ class ExperiencePage(_ConfigTaskPage):
             control.clicked.connect(self._save_search_options)
             self._edit_controls.append(control)
             self.content_layout.addWidget(control)
+        self.history_dialog = None
+        self.history_summary = QLabel(self)
+        self.history_summary.setWordWrap(True)
+        self.history_summary.setToolTip("成功率只统计已确认成功或超时的挂机。超时花费只计已确认的购买。")
+        history_button = QPushButton("寻物记录", self)
+        history_button.clicked.connect(self._open_history)
+        history_bar = QHBoxLayout()
+        history_bar.addWidget(self.history_summary, 1)
+        history_bar.addWidget(history_button)
+        self.content_layout.addLayout(history_bar)
+        self.history_timer = QTimer(self)
+        self.history_timer.timeout.connect(self._refresh_history)
+        self.history_timer.start(1500)
         hint = QLabel("等于上限也会买，设为 0 时由你购买。两项都开启时，确认寻物超时后可按最新报价超限购买一次，不补买。", self)
         hint.setWordWrap(True)
         self.content_layout.addWidget(hint)
@@ -59,6 +75,39 @@ class ExperiencePage(_ConfigTaskPage):
         bar.addStretch()
         self.content_layout.addLayout(bar)
         self.content_layout.addStretch()
+
+    def _open_history(self):
+        if self.history_dialog is None:
+            self.history_dialog = HistoryDialog(self)
+        self._refresh_history(force=True)
+        self.history_dialog.show()
+        self.history_dialog.raise_()
+
+    def _refresh_history(self, force=False):
+        opened = self.history_dialog is not None and self.history_dialog.isVisible()
+        if not (force or opened or self.isVisible()):
+            return
+        history = History()
+        try:
+            stamp = history.path.stat().st_mtime_ns if history.path.exists() else None
+            if not force and getattr(self, "_history_stamp", None) == stamp:
+                return
+            rows = history.read()
+            summary = summary_text(summarize(rows)) if rows else "暂无寻物记录"
+            self._history_stamp = stamp
+        except HISTORY_ERRORS as exc:
+            rows = []
+            self._history_stamp = object()
+            summary = "寻物记录读取失败，请检查本地历史文件。"
+            if self.history_summary.text() != summary:
+                self.log_panel.append(f"{summary}{exc}", "error", self.LOG_SOURCE)
+        self.history_summary.setText(summary)
+        if self.history_dialog is not None:
+            self.history_dialog.display(rows, summary)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refresh_history(force=True)
 
     def _calibrate(self):
         from .calibration_dialog import open_calibration

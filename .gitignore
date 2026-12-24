@@ -19,6 +19,7 @@ __pycache__/
 /config.json
 /config.json.bak
 /config.json.tmp
+/experience_history.sqlite3*
 /config_backups/
 /captures/
 /templates/

@@ -1,9 +1,10 @@
 """一次超限寻物只属于一个窗口。每轮最多发一个动作，不在窗口内等待。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import cv2
 
+from ..core.experience_history import HISTORY_ERRORS, History, Record
 from .experience_scene import Quest, current_map, main_visible, map_cards, marker, read_quest
 from .experience_shop import SIZE, Layout
 
@@ -17,9 +18,7 @@ def screen_point(scene, x, y):
 
 @dataclass
 class Search:
-    product: str | None
-    price: int
-    currency: str
+    record: Record
     layout: Layout
     next_check: float
     phase: Literal["closing", "fallback", "opening", "travelling", "watching", "pending",
@@ -44,6 +43,59 @@ class Search:
     waiting: int = 0
     read_problem: str = ""
     read_failures: int = 0
+    afk_at: float | None = None
+    save_failed: bool = False
+
+    def checkpoint(self, ctx, now, **changes):
+        seconds = self.record.afk_seconds
+        if self.afk_at is not None:
+            seconds = int(now - self.afk_at)
+        self.record = replace(self.record, elapsed=int(now - self.started_at),
+                              afk_seconds=seconds, **changes)
+        try:
+            History().save(self.record)
+            self.save_failed = False
+        except HISTORY_ERRORS as exc:
+            if not self.save_failed:
+                ctx.log(f"寻物记录保存失败，统计可能不完整。{exc}", level="error")
+            self.save_failed = True
+
+    def finish(self, ctx, now):
+        if self.record.clicked_price is not None:
+            self.checkpoint(ctx, now, result="购买成功")
+            ctx.log(f"第{self.record.ring}环已确认超时购买成功。", level="hit")
+        elif self.record.afk_seconds is not None and not self.record.timed_out:
+            self.checkpoint(ctx, now, result="挂机成功")
+            ctx.log(f"第{self.record.ring}环挂机成功，已按原报价计入预计节省。", level="hit")
+        else:
+            self.checkpoint(ctx, now, result="已超时" if self.record.timed_out else "获取方式未知")
+
+    def returned(self, ctx, now):
+        self.candidate = None
+        self.checkpoint(ctx, now)
+        self.afk_at = None
+
+    def confirm_return(self, ctx, scene, icons, now):
+        """点击 NPC 后只观察，不再运行含输入的寻物步骤。"""
+        image = cv2.resize(scene.img, SIZE)
+        current = read_quest(image) if main_visible(image, icons) else None
+        previous, self.candidate = self.candidate, current
+        if not (current and previous and current.demand == previous.demand
+                and current.target == previous.target):
+            return False
+        advanced = (current.ring > self.quest.ring or
+                    (current.ring == self.quest.ring and current.stage != "寻物"))
+        bought = (self.record.clicked_price is not None and current.demand == self.quest.demand
+                  and current.owned == previous.owned >= current.needed)
+        if advanced or bought:
+            self.finish(ctx, now)
+            return True
+        return False
+
+    def interrupt(self, ctx, now):
+        # 已经核实的超时和已发出的购买点击在停止后仍有意义。
+        result = self.record.result if self.record.timed_out else "已中断"
+        self.checkpoint(ctx, now, result=result)
 
     def wait_for_read(self, ctx, reason):
         self.candidate = None
@@ -64,7 +116,7 @@ class Search:
 
     def reopen(self, ctx, scene, current, now):
         self.timeout_buy = False
-        if not self.product:
+        if not self.record.product:
             self.pending(ctx, "原商品名未读准，无法关联本环报价")
             return
         self.phase = "reopening"
@@ -94,7 +146,7 @@ class Search:
                 return False
             if shop.problem:
                 return self.wait_for_read(ctx, "仍检测到商店，" + shop.problem)
-            if self.phase == "closing" and shop.layout == self.layout and shop.currency == self.currency:
+            if self.phase == "closing" and shop.layout == self.layout and shop.currency == self.record.currency:
                 if not ctx.should_stop():
                     if ctx.mouse.right_click(*screen_point(scene, 475, 385)) is False:
                         self.pending(ctx, "右键未执行")
@@ -167,6 +219,8 @@ class Search:
                 self.pending(ctx, "地图点击未执行")
                 return
             self.phase = "travelling"
+            self.afk_at = now
+            self.checkpoint(ctx, now)
             self.waiting = 0
             ctx.log(f"已点击{target}，等待面板关闭并确认到达。")
             return
@@ -204,7 +258,9 @@ class Search:
             self.origin = current
         if current.stage != "寻物" or (self.origin and current.ring > self.origin.ring):
             if confirmed:
-                result = "超时购买后" if self.phase == "awaiting_result" else "寻物成功"
+                result = "超时购买后" if self.phase == "awaiting_result" else "寻物结束"
+                if self.record.afk_seconds is not None and not self.record.timed_out:
+                    result = "寻物成功"
                 ctx.log(f"{result}，已推进至第{current.ring}环"
                         f"「{current.stage}」，恢复经验链。", level="hit")
                 return True
@@ -239,6 +295,7 @@ class Search:
                 return self.wait_for_read(ctx, "地图仍在，等待复核倒计时")
         if self.quest is None:
             self.quest = current
+            self.checkpoint(ctx, now, ring=current.ring, item=current.item, target=current.target)
             ctx.log(f"第{current.ring}环，需求「{current.item}」（拥有{current.owned}/{current.needed}），"
                     f"目标{current.target or '未读准'}，剩余"
                     + (f"{current.minutes}分钟。" if current.minutes is not None else "时间未读准。"))
@@ -247,11 +304,17 @@ class Search:
             if previous.owned == current.owned and not self.fulfilled:
                 self.fulfilled = True
                 self.timeout_buy = False
+                self.checkpoint(ctx, now, result="已收齐，待推进")
+                self.afk_at = None
                 ctx.log(f"第{current.ring}环「{current.item}」物品已齐，等待任务推进。")
             return False
-        if self.timeout_buy and current.confirms_timeout(previous):
-            self.reopen(ctx, scene, current, now)
-            return False
+        if current.confirms_timeout(previous):
+            if not self.record.timed_out:
+                self.checkpoint(ctx, now, timed_out=True, result="已超时")
+                self.afk_at = None
+            if self.timeout_buy:
+                self.reopen(ctx, scene, current, now)
+                return False
         if (not current.minutes and not previous.minutes) or not current.target:
             self.pending(ctx, "没有可用寻物时间或地图")
         elif (self.phase in ("closing", "fallback") and current.minutes and previous.minutes
