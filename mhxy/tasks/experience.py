@@ -6,7 +6,7 @@ from ..core import window as win
 from .base import register
 from .freeclick import FreeClickTask
 from .experience_afk import Search, screen_point
-from .experience_scene import AFK_ICONS
+from .experience_scene import AFK_ICONS, marker
 from .experience_shop import ASSETS, SIZE, Layout, Shop, ShopReader, same_name
 
 STEPS = (("battle", "开始战斗"), ("chain", "经验任务链"), ("submit", "上交"))
@@ -134,10 +134,24 @@ class ExperienceTask(FreeClickTask):
         if self.searches and hwnd in self.searches:
             search = self.searches[hwnd]
             now = monotonic()
-            if not dry_run and now >= search.next_check:
-                scene, shop = self._read(ctx)
-                if scene and not ctx.should_stop() and search.step(ctx, scene, shop, now, self.reader):
+            check_button = search.phase in ("travelling", "watching")
+            if dry_run or (not check_button and now < search.next_check):
+                return 0
+            scene, shop = self._read(ctx)
+            if not scene or ctx.should_stop():
+                return 0
+            # NPC 菜单会遮住同环的拥有数量。每轮先用常规按钮模板，任务栏 OCR 另行计时。
+            if check_button and not shop:
+                button = self._chain_button(ctx, scene, items, threshold)
+                if button:
+                    if ctx.should_stop() or ctx.mouse.click(*button) is False:
+                        return 0
                     del self.searches[hwnd]
+                    ctx.log("挂机后已点击「经验任务链」按钮，恢复经验链。", level="hit")
+                    self._interruptible_sleep(ctx, self._jitter(after_click, ctx))
+                    return 1
+            if now >= search.next_check and search.step(ctx, scene, shop, now, self.reader):
+                del self.searches[hwnd]
             return 0
         if self._purchase(ctx, dry_run):
             return 0
@@ -145,6 +159,16 @@ class ExperienceTask(FreeClickTask):
         if hits and not dry_run and not ctx.should_stop():
             self._purchase(ctx, dry_run)
         return hits
+
+    def _chain_button(self, ctx, scene, items, threshold):
+        # 与常规流程使用同一帧的内置或专属标定尺度，不另设按钮位置。
+        scaled = win.ScaledScene(scene.screen_rect, self._calib_size(ctx), img=scene.raw_image)
+        for item, template in items:
+            if item["name"] == "经验任务链":
+                hit = self._match_item(ctx, scaled, item, template, threshold)
+                if hit and not marker(scaled.img, self.reader.icons, "afk", 475, 146):
+                    return scaled.to_screen(hit[0], hit[1])
+        return None
 
     def _read(self, ctx, *, for_retry=False):
         rect = ctx.detection_rect(None)

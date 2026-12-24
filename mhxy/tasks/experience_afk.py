@@ -77,7 +77,7 @@ class Search:
             return False
         if self.phase == "travelling" and self.quest and location == self.quest.target:
             self.phase = "watching"
-            ctx.log(f"已到达{location}，每约 5 秒检查一次经验链。")
+            ctx.log(f"已到达{location}，每轮匹配经验任务链按钮，约每 5 秒复核任务栏。")
             self.next_check = now + 5
         elif self.phase in ("opening", "travelling"):
             self.waiting += 1

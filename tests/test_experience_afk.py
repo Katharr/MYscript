@@ -11,7 +11,7 @@ from mhxy.core.config import DEFAULT_CONFIG
 from mhxy.core.context import TaskContext
 from mhxy.core.window import ScaledScene
 from mhxy.tasks.experience import ExperienceTask
-from mhxy.tasks.experience_shop import ShopReader, SIZE
+from mhxy.tasks.experience_shop import ASSETS, ShopReader, SIZE
 
 
 class AfkTests(unittest.TestCase):
@@ -40,7 +40,8 @@ class AfkTests(unittest.TestCase):
         self.rows = {}
 
     def quest(self, ring=54, minutes=18, location="两界山", stage="寻物", body=None):
-        frame = self.main.copy()
+        # 任务栏只显示「经验链」，「经验任务链」按钮在 NPC 菜单中才出现。
+        frame = self.frame(task_tab=(800, 171), mall=(32, 236))
         lines = body if body is not None else [
             "帮毛驴张找到魔兽要诀（", "拥有0/1），在瑶池西击败",
             "怪物有概率获得任务物", f"品，剩余时间{minutes}分钟。",
@@ -190,6 +191,28 @@ class AfkTests(unittest.TestCase):
         self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
                   (3, page), (4, masked), (5, page), (6, page))
         self.assertEqual([action[1:] for action in self.actions[2:]], [(79, 380)])
+
+    def test_npc_chain_button_resumes_before_next_ocr_even_when_count_is_covered(self):
+        local = self.quest(location="瑶池西")
+        menu = self.frame(task_tab=(800, 171), mall=(32, 236), chain=(765, 395))
+        self.rows[id(menu)] = ("东海湾", [("经验链-寻物(54/200)", .99, 105, 26, 175, 19),
+                                         ("帮毛驴张找到魔兽要诀(拥", .97, 105, 53, 180, 20)])
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
+                  (3, self.panel()), (4, self.panel()), (5, local),
+                  (6, menu), (7, self.frame(submit=(450, 500))))
+        self.assertEqual(self.actions[3:], [(6, 775, 415), (7, 460, 520)])
+        self.assertIn("恢复经验链", "".join(self.logs))
+
+    def test_return_uses_only_configured_chain_template_and_skips_open_panels(self):
+        # 用另一张内置小图代替专属标定，避免依赖玩家的模板文件。
+        self.cfg["tasks"]["experience"]["templates"]["exp_chain"] = str(ASSETS / "gold_title.png")
+        local = self.quest(location="瑶池西")
+        panel = self.frame(afk=(475, 146), gold_title=(750, 390))
+        menu = self.frame(gold_title=(750, 390))
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
+                  (3, self.panel()), (4, self.panel()), (5, panel), (6, local),
+                  (7, self.main), (8, self.shop), (9, menu))
+        self.assertEqual(self.actions[3:], [(9, 760, 410)])
 
     def test_advance_needs_two_checks_and_resumes_only_on_next_round(self):
         local = self.quest(location="瑶池西", minutes=17)
