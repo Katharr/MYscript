@@ -4,7 +4,11 @@
 
 2026-12-24，用户已确认 [#2 超限挂机寻物](https://github.com/Katharr/MYscript/issues/2) 真机验收通过。收尾修复和验证工具已提交至 `fbbf7ca`，专项 74 项通过，[工单已关闭](https://github.com/Katharr/MYscript/issues/2#issuecomment-8023578073)。GitHub 已确认 #3 无未关闭的阻塞项。
 
-当前 [#3 超时购买](https://github.com/Katharr/MYscript/issues/3) 待真机验收。[#4 历史与花费](https://github.com/Katharr/MYscript/issues/4) 依赖 #3。接手先读对应工单的最新验收标准，按[工单流程](../agents/issue-tracker.md)核对阻塞。
+**下一步直接实施 [#4 历史与花费](https://github.com/Katharr/MYscript/issues/4)。** 用户已确认 [#3 超时购买](https://github.com/Katharr/MYscript/issues/3) 保留真机验收，先做 #4。仅本次允许在 #3 仍开放时开始 #4，保留 GitHub 依赖关系。接手先核对 #4 最新验收标准和依赖，其他阻塞仍按[工单流程](../agents/issue-tracker.md)处理。
+
+- 沿用现有 Qt 规范及下文 #2、#3 行为。区分挂机成功、购买点击和确认成交。未知花费保留未知，金币和银币分别汇总，重复观察不重复记账。
+- 用 TDD、代码审查、隔离数据和全量回归验证，真机检查用 `$verify-myscript`。不改用户配置，不沿用上次切窗许可或执行未经授权的实战输入。完成后提交本地 Git，更新本页验收记录。
+- 交付 #3、#4 联合真机验收清单。覆盖挂机成功、挂机中超时、关店后首次查看已超时，逐项核对重新核价、单次购买、换环后恢复上限、明细与汇总、重启后记录。两张工单均等用户确认相应验收通过后再关闭。
 
 ## 后续改动必须保留的行为
 
