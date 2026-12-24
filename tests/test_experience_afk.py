@@ -140,6 +140,15 @@ class AfkTests(unittest.TestCase):
             self.assertIn(word, "".join(self.logs))
         self.assertNotIn("瑶池北", "".join(self.logs))
 
+    def test_ocr_period_after_owned_count_still_starts_correct_map(self):
+        frame = self.quest(ring=66, location="须弥海", body=[
+            "帮云乐游找到九转回魂", "丹(拥有0/1).在瑶池西", "击败怪物有概率获得任",
+            "务物品,剩余时间18分钟", "玄武-战备(3/10)",
+        ])
+        self.play((0, self.shop), (1, frame), (2, frame), (3, self.panel()), (4, self.panel()))
+        self.assertEqual(self.actions, [(0, "f3"), (2, "f4"), (4, 353, 488)])
+        self.assertIn("第66环，需求「九转回魂丹」（拥有0/1），目标瑶池西，剩余18分钟", "".join(self.logs))
+
     def test_next_heading_without_progress_cannot_supply_map_or_time(self):
         other = self.quest(body=["帮毛驴张找到魔兽要诀（", "拥有0/1）", "每日活动",
                                  "在瑶池北击败怪物，剩余时间12分钟"])

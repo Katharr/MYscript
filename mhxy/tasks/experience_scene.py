@@ -84,8 +84,9 @@ def read_quest(image):
     if not item or not 0 < int(item[3]) <= 99:
         return None
     # 只接受紧跟拥有数量的寻物说明，不能跳过无环数的相邻标题去找地图或时间。
-    target = re.match(r"[,。]?在([\u4e00-\u9fff]{2,9}?)击败", body[item.end():])
-    minutes = re.match(r"(?:怪物(?:有概率获得任务物品)?)?[,。]?剩余时间:?(\d{1,2})分钟",
+    # 小字号逗号有时被 OCR 读作英文句点，只在两个已知分隔位置兼容。
+    target = re.match(r"[,。.]?在([\u4e00-\u9fff]{2,9}?)击败", body[item.end():])
+    minutes = re.match(r"(?:怪物(?:有概率获得任务物品)?)?[,。.]?剩余时间:?(\d{1,2})分钟",
                        body[item.end()+target.end():]) if target else None
     return Quest(ring, stage, item[1], int(item[2]), int(item[3]),
                  target[1] if target else "", int(minutes[1]) if minutes else None)
