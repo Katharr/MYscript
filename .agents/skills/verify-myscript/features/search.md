@@ -7,6 +7,7 @@
 - search-quest 只读右侧同一个经验链条目。
 - search-panel 核对正确地图、翻页及同图发起。
 - search-arrival 核对面板关闭和当前地图。
+- search-timeout 核对连续两帧同环仍缺物且地图、时间同时消失。
 
 ## How to get to it (user POV)
 
@@ -19,6 +20,8 @@ Preconditions: 右侧「经验链-寻物」显示环数、需要物品、数量�
 - **任务栏** 用 Drive 采集，执行 `& $py -m tools.verify_myscript replay $frames --expect quest`。逐帧对照原图和相邻任务，商品、需求类别分列核对，同环倒计时不能增加。
 - **选图** 查看商店实战目录中的 attempt、dispatch、panel 和原图。只在主界面发配置的挂机键。比较翻页前后卡片，完整区分瑶池东、西、南、北，已在目标地图也应发起一次。没有面板和实际点击证据时不能说选图通过。
 - **到达** 执行 `& $py -m tools.verify_myscript replay $frames --expect arrival`。至少两帧主界面左上地图与右侧目标完全相同。核对约 5 秒复核、战斗遮挡时无输入和到时待处理，再看[返回](return.md)。
+
+- **寻物超时** 执行 `& $py -m tools.verify_myscript replay $frames --expect timeout`。对照原图检查同环、物品与数量、完整条目末尾和标题落点。该检查仅证明画面满足超时条件。重新进店、核价和购买用离线序列测试，真机工具禁止购买。
 
 ## Gotchas
 

@@ -20,8 +20,13 @@ class Search:
     currency: str
     layout: Layout
     next_check: float
-    phase: Literal["closing", "fallback", "opening", "travelling", "watching", "pending"] = "closing"
-    first_ring: int | None = None
+    phase: Literal["closing", "fallback", "opening", "travelling", "watching", "pending",
+                   "reopening", "purchased"] = "closing"
+    started_at: float = 0
+    timeout_buy: bool = False
+    reopen_until: float = 0
+    elapsed: int = 0
+    origin: Quest | None = None
     quest: Quest | None = None
     candidate: Quest | None = None
     candidate_at: float = 0
@@ -48,18 +53,27 @@ class Search:
         return False
 
     def pending(self, ctx, reason):
+        self.timeout_buy = False
         if self.phase != "pending":
             ctx.log(f"寻物待处理：{reason}，不自动超限购买。", level="warn")
             self.phase = "pending"
 
     def step(self, ctx, scene, shop, now, reader):
         """返回 True 表示已确认任务推进，下一轮可恢复常规点击。"""
-        if self.deadline is not None and now >= self.deadline:
-            self.pending(ctx, "寻物时间已用尽，等待复核任务状态")
-        if self.phase in ("watching", "pending"):
+        if self.phase == "reopening" and now >= self.reopen_until:
+            self.pending(ctx, "未及时确认商品页面")
+        if self.deadline is not None and now >= self.deadline and self.phase not in ("reopening", "purchased"):
+            if not self.timeout_buy:
+                self.pending(ctx, "寻物时间已用尽，等待复核任务状态")
+            elif self.phase != "pending":
+                self.phase = "pending"
+                ctx.log("本地计时结束，等待游戏确认寻物超时。", level="warn")
+        if self.phase in ("watching", "pending", "purchased"):
             self.next_check = now + 5
         if shop:
             self.candidate = None
+            if self.phase == "purchased":
+                return False
             if shop.problem:
                 return self.wait_for_read(ctx, "仍检测到商店，" + shop.problem)
             if self.phase == "closing" and shop.layout == self.layout and shop.currency == self.currency:
@@ -76,16 +90,22 @@ class Search:
         image = cv2.resize(scene.img, SIZE)
         if marker(image, reader.icons, "afk", 475, 146):
             self.candidate = None
+            if self.phase == "reopening":
+                self.pending(ctx, "重新进店时出现挂机面板")
             if (self.phase == "opening" and self.quest
                     and marker(image, reader.icons, "afk_controls", 204, 579)):
                 self.choose_map(ctx, scene, image, now, reader.icons, self.quest.target)
             return False
         if not main_visible(image, reader.icons):
+            if self.phase == "reopening":
+                self.pending(ctx, "重新进店时未确认主界面或商店")
             return self.wait_for_read(ctx, "未确认非战斗主界面")
         current = read_quest(image)
         if ctx.should_stop():
             return False
         if not current:
+            if self.phase == "reopening":
+                self.pending(ctx, "重新进店时未读准任务")
             return self.wait_for_read(ctx, "未读准右侧经验链任务")
         self.read_failures = 0
         if self.phase == "travelling" and self.quest and current_map(image) == self.quest.target:
@@ -96,7 +116,7 @@ class Search:
             self.waiting += 1
             if self.waiting >= 8:
                 self.pending(ctx, "未确认挂机面板或到达目标地图")
-        return self.observe(ctx, current, now)
+        return self.observe(ctx, current, now, scene)
 
     def choose_map(self, ctx, scene, image, now, icons, target):
         if self.deadline is None or now >= self.deadline:
@@ -148,23 +168,32 @@ class Search:
         self.next_check = now + .6
         ctx.log("挂机地图向" + ("左" if self.direction == "left" else "右") + "翻页。")
 
-    def observe(self, ctx, current: Quest, now):
+    def observe(self, ctx, current: Quest, now, scene):
         previous, self.candidate = self.candidate, current
         since, self.candidate_at = self.candidate_at, now
-        confirmed = previous and (previous.ring, previous.stage, previous.item, previous.target) == (
-            current.ring, current.stage, current.item, current.target)
-        if self.first_ring is None and current.stage == "寻物":
-            self.first_ring = current.ring
-        if current.stage != "寻物" or (self.first_ring and current.ring > self.first_ring):
+        confirmed = previous and previous.demand == current.demand and previous.target == current.target
+        if self.phase == "reopening" and (not current.timeout_point or not confirmed
+                                          or previous.owned != current.owned):
+            self.pending(ctx, "重新进店时寻物任务已变化")
+        if self.origin is None and current.stage == "寻物":
+            self.origin = current
+        if current.stage != "寻物" or (self.origin and current.ring > self.origin.ring):
+            self.timeout_buy = False
             if confirmed:
-                ctx.log(f"寻物成功，已推进至第{current.ring}环"
+                result = "超时购买后确认任务推进" if self.phase == "purchased" else "寻物成功"
+                ctx.log(f"{result}，已推进至第{current.ring}环"
                         f"「{current.stage}」，恢复经验链。", level="hit")
                 return True
             return False
-        if current.ring != self.first_ring:
+        if (not self.origin or current.demand != self.origin.demand or
+                (self.quest and current.target and current.target != self.quest.target)):
+            if self.timeout_buy:
+                self.pending(ctx, "寻物需求或地图与原任务不一致")
             return False
-        if self.quest and (current.ring != self.quest.ring or current.item != self.quest.item
-                           or (current.target and current.target != self.quest.target)):
+        if self.phase == "purchased" and confirmed and previous.owned == current.owned >= current.needed:
+            ctx.log(f"第{current.ring}环超时购买后确认物品已齐，恢复经验链。", level="hit")
+            return True
+        if self.phase in ("reopening", "purchased"):
             return False
         if not previous or not confirmed:
             return False
@@ -174,8 +203,12 @@ class Search:
                 return False
             end = min(since + min(20, previous.minutes)*60, now + current.minutes*60)
             self.deadline = min(self.deadline, end) if self.deadline is not None else end
-            if now >= self.deadline:
+            if now >= self.deadline and not self.timeout_buy:
                 self.pending(ctx, "寻物时间已用尽")
+        if self.timeout_buy and not current.target and not (
+                current.timeout_point and previous.timeout_point and previous.owned == current.owned
+                or current.owned >= current.needed):
+            return self.wait_for_read(ctx, "寻物说明不完整，未确认超时")
         if self.quest is None:
             self.quest = current
             ctx.log(f"第{current.ring}环，需求「{current.item}」（拥有{current.owned}/{current.needed}），"
@@ -183,6 +216,18 @@ class Search:
                     + (f"{current.minutes}分钟。" if current.minutes is not None else "时间未读准。"))
         # 收齐后任务栏会撤掉地图和倒计时。等待 NPC 按钮或实际换环，不把收齐当作换环。
         if current.owned >= current.needed:
+            self.timeout_buy = False
+            return False
+        if self.timeout_buy and current.timeout_point:
+            self.timeout_buy = False
+            self.phase = "reopening"
+            self.reopen_until = now + 15
+            self.elapsed = int(now - self.started_at)
+            self.next_check = now
+            if ctx.should_stop() or ctx.mouse.click(*screen_point(scene, *current.timeout_point)) is False:
+                self.pending(ctx, "右侧经验链点击未执行")
+            else:
+                ctx.log(f"第{current.ring}环「{current.item}」确认寻物超时，已点击右侧经验链，等待重新核价。")
             return False
         if (not current.minutes and not previous.minutes) or not current.target:
             self.pending(ctx, "没有可用寻物时间或地图")

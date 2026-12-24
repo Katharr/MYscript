@@ -37,10 +37,12 @@ class ExperiencePage(_ConfigTaskPage):
             self.add_control(unit + "单笔上限", row)
             self._edit_controls.append(row)
         self.auto_afk = QCheckBox("超限时自动挂机寻物", self)
-        self.auto_afk.clicked.connect(self._save_auto_afk)
-        self._edit_controls.append(self.auto_afk)
-        self.content_layout.addWidget(self.auto_afk)
-        hint = QLabel("等于上限也会买，设为 0 时由你购买。开启寻物后，超限会暂停该角色的常规点击，超时不自动购买。", self)
+        self.timeout_buy = QCheckBox("寻物超时后自动超限购买", self)
+        for control in (self.auto_afk, self.timeout_buy):
+            control.clicked.connect(self._save_search_options)
+            self._edit_controls.append(control)
+            self.content_layout.addWidget(control)
+        hint = QLabel("等于上限也会买，设为 0 时由你购买。两项都开启时，确认寻物超时后可按最新报价超限购买一次，不补买。", self)
         hint.setWordWrap(True)
         self.content_layout.addWidget(hint)
         retry = QLabel("首购核价后直接买，不查「需求」。购买后画面 3 秒未变才按「需求」补买一次。摆摊持续无高亮时尝试关店，不补买。", self)
@@ -68,6 +70,7 @@ class ExperiencePage(_ConfigTaskPage):
         super().refresh_config()
         tc = cfg_mod.task_config(self.cfg, self.TASK_NAME)
         self.auto_afk.setChecked(tc.get("auto_afk") is True)
+        self.timeout_buy.setChecked(tc.get("timeout_buy") is True)
         for key, (value, unlimited) in self.limits.items():
             limit = tc[key + "_limit"]
             unlimited.blockSignals(True)
@@ -81,12 +84,13 @@ class ExperiencePage(_ConfigTaskPage):
         self.steps.setText(" → ".join(labels))
         return self.cfg
 
-    def _save_auto_afk(self, checked):
+    def _save_search_options(self):
         if self._busy():
             return
         draft = self._draft()
         tc = cfg_mod.task_config(draft, self.TASK_NAME)
-        tc["auto_afk"] = checked
+        tc["auto_afk"] = self.auto_afk.isChecked()
+        tc["timeout_buy"] = self.timeout_buy.isChecked()
         cfg_mod.set_task_config(draft, self.TASK_NAME, tc)
         self._commit(draft)
         self.refresh_config()

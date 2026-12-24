@@ -100,6 +100,7 @@ def target(cfg, live):
     status = dict(hwnd=hwnd, rect=window.rect(), foreground=bool(win.foreground_evidence(window)),
                   admin=win.is_admin(), gui_open=gui_open(), hotkey=cfg["hotkey_stop"],
                   corner=cfg["failsafe_corner"], auto_afk=tc.get("auto_afk"),
+                  timeout_buy=tc.get("timeout_buy") is True,
                   limits={k: tc[k + "_limit"] for k in ("gold", "silver")}, dry_run=tc["dry_run"],
                   configured_dry_run=configured_dry_run)
     if live and (status["gui_open"] or not status["admin"]):
@@ -330,7 +331,7 @@ def main():
     run.add_argument("--seconds", type=int, default=15)
     play = commands.add_parser("replay", help="离线重读目录中的原图")
     play.add_argument("source", type=Path)
-    play.add_argument("--expect", choices=["quote", "quest", "arrival", "npc", "handoff", "progress"])
+    play.add_argument("--expect", choices=["quote", "quest", "arrival", "timeout", "npc", "handoff", "progress"])
     args = parser.parse_args()
     if args.command == "run" and not 1 <= args.seconds <= 1250:
         parser.error("时限必须在 1 到 1250 秒之间")

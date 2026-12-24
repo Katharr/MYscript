@@ -142,9 +142,21 @@ class ExperienceTask(FreeClickTask):
         self.reader = ShopReader()
         self.visits = {}
         self.searches = {} if tc.get("auto_afk") is True else None
+        self.timeout_buy = tc.get("timeout_buy") is True
         ctx.log("经验链单笔上限：" + "，".join(
             CURRENCY[k] + ("无上限" if v is None else str(v)) for k, v in self.limits.items()))
-        return self._run_loop(ctx)
+        try:
+            return self._run_loop(ctx)
+        finally:
+            if self.searches:
+                self.searches.clear()
+
+    def _ensure_contexts(self, ctx, contexts, multi):
+        if self.searches:
+            for wctx in contexts:
+                if wctx.window.rect() is None:
+                    self.searches.pop(self._window_key(wctx), None)
+        return super()._ensure_contexts(ctx, contexts, multi)
 
     def _click_one_round(self, ctx, items, regions, threshold, after_click, dry_run):
         # 购买页优先。直购和等待结果期间，不让背景流程图抢先改变画面。
@@ -158,6 +170,9 @@ class ExperienceTask(FreeClickTask):
                 return 0
             scene, shop = self._read(ctx)
             if not scene or ctx.should_stop():
+                search.candidate = None
+                if search.phase == "reopening":
+                    search.pending(ctx, "复核时丢失窗口画面")
                 return 0
             # NPC 菜单会遮住任务栏。所有寻物阶段（含待处理）逐轮匹配按钮，计时只约束后续步骤。
             if not shop:
@@ -169,7 +184,9 @@ class ExperienceTask(FreeClickTask):
                     ctx.log("寻物期间已点击「经验任务链」按钮，恢复经验链。", level="hit")
                     self._interruptible_sleep(ctx, self._jitter(after_click, ctx))
                     return 1
-            if now >= search.next_check and search.step(ctx, scene, shop, now, self.reader):
+            if shop and search.phase == "reopening":
+                self._timeout_purchase(ctx, search, shop)
+            elif now >= search.next_check and search.step(ctx, scene, shop, now, self.reader):
                 del self.searches[hwnd]
             return 0
         if self._purchase(ctx, dry_run):
@@ -378,10 +395,48 @@ class ExperienceTask(FreeClickTask):
         if ctx.should_stop() or self.searches is None:
             return
         hwnd = self._window_key(ctx)
-        self.searches[hwnd] = Search(name, price, shop.currency, shop.layout, monotonic() + 1)
+        now = monotonic()
+        self.searches[hwnd] = Search(name, price, shop.currency, shop.layout, now + 1,
+                                     started_at=now, timeout_buy=self.timeout_buy)
         self.visits.pop(hwnd, None)
         ctx.log(message + "，暂停常规点击，退出商店寻物。")
         ctx.send_hotkey("close_panel")
+
+    def _timeout_purchase(self, ctx, search, shop):
+        """商店挡住任务栏，仅接受刚从该环打开、两帧一致的原商品。绝不进入普通补买。"""
+        def quote(current):
+            if (not current or current.problem or current.layout != search.layout
+                    or current.currency != search.currency or not current.buy):
+                return None
+            if current.layout.payable:
+                self.reader.read_cards(current)
+            if (current.problem or not current.selected or search.product == "商品名未读准"
+                    or self.reader.product_name(current) != search.product):
+                return None
+            return current.price(current.selected)
+
+        if monotonic() >= search.reopen_until or not search.quest:
+            search.pending(ctx, "未及时确认商品页面")
+            return
+        price = quote(shop)
+        if not price or ctx.should_stop():
+            search.pending(ctx, "未核实原商品、币种、购买按钮或最新应付金额")
+            return
+        scene, latest = self._read(ctx)
+        if (quote(latest) != price or not latest.unchanged_since(shop)
+                or not shop.selected.same_listing(latest.selected)
+                or monotonic() >= search.reopen_until or ctx.should_stop()):
+            search.pending(ctx, "点击前商品或报价未通过复核")
+            return
+        search.phase = "purchased"
+        search.candidate = None
+        if not self._click(ctx, scene, latest.buy):
+            search.pending(ctx, "超时购买点击未执行")
+            return
+        unit = CURRENCY[search.currency]
+        ctx.log(f"第{search.quest.ring}环「{search.quest.item}」寻物耗时 {search.elapsed} 秒，"
+                f"{search.product} 原报价 {search.price:,} {unit}，最新 {price:,} {unit}，"
+                "已点击超时购买，结果未确认，不重复购买。")
 
     def _buy(self, ctx, visit, shop, dry, expected_price=None):
         card = shop.selected

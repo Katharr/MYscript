@@ -17,6 +17,11 @@ class Quest:
     needed: int = 0
     target: str = ""
     minutes: int | None = None
+    timeout_point: tuple[int, int] | None = None
+
+    @property
+    def demand(self):
+        return self.ring, self.stage, self.item, self.needed
 
 
 AFK_ICONS = ("task_tab", "mall", "afk", "afk_controls", "afk_left", "afk_right")
@@ -47,9 +52,8 @@ def current_map(image):
         return result[0].strip()
 
 
-def task_rows(image):
+def task_rows(boxes):
     lines = []
-    boxes = accounts.recognize_boxes(image[237:526, 740:])
     for box in sorted(boxes, key=lambda b: (b.y, b.x)):
         if box.confidence < .80 or box.height < 10:
             continue
@@ -65,7 +69,8 @@ HEADER = re.compile(r"经验(?:任务)?链[-一—](寻物|战斗|寻人|上交|
 
 
 def read_quest(image):
-    rows = task_rows(image)
+    boxes = accounts.recognize_boxes(image[237:526, 740:])
+    rows = task_rows(boxes)
     titles = [(i, match) for i, (_, text) in enumerate(rows) if (match := HEADER.fullmatch(text))]
     if len(titles) != 1:
         return None
@@ -75,7 +80,7 @@ def read_quest(image):
         return None
     if stage != "寻物":
         return Quest(ring, stage)
-    last = rows[i][0]
+    heading = last = rows[i][0]
     body = ""
     for y, text in rows[i+1:i+8]:
         # 标题到首行约 26px，正文行距约 17px。遇到另一任务标题或断行即停止。
@@ -91,8 +96,15 @@ def read_quest(image):
     target = re.match(r"[,。.]?在([\u4e00-\u9fff]{2,9}?)击败", body[item.end():])
     minutes = re.match(r"(?:怪物(?:有概率获得任务物品)?)?[,。.]?剩余时间:?(\d{1,2})分钟",
                        body[item.end()+target.end():]) if target else None
-    return Quest(ring, stage, item[1], int(item[2]), int(item[3]),
-                 target[1] if target else "", int(minutes[1]) if minutes else None)
+    owned, needed = int(item[2]), int(item[3])
+    # 地图解析失败也会得到空字段。只接受完整数量收尾，排除残句、低置信度行和截断的底部。
+    point = None
+    if (owned < needed and re.fullmatch(r"[^()]*\(拥有\d+/\d+\)[。.]?", body)
+            and last + 24 < 526 - 237
+            and not any(heading - 6 <= b.y <= last + 23 and b.confidence < .80 for b in boxes)):
+        point = (845, 237 + heading)
+    return Quest(ring, stage, item[1], owned, needed,
+                 target[1] if target else "", int(minutes[1]) if minutes else None, point)
 
 
 def map_cards(image):

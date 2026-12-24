@@ -363,6 +363,99 @@ class AfkTests(unittest.TestCase):
         self.assertEqual(self.actions, [(0, "f3")])
         self.assertIn("寻物待处理", "".join(self.logs))
 
+    def expired(self, **kwargs):
+        return self.quest(body=["帮毛驴张找到魔兽要诀（", "拥有0/1）"], **kwargs)
+
+    def test_expired_on_first_view_opens_right_quest_only_after_two_good_reads(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        expired = self.expired()
+        partial = self.quest(body=["帮毛驴张找到魔兽要诀（", "拥有0/1），剩余时间1分钟"])
+        self.play((0, self.shop), (1, expired), (2, self.frame()), (3, expired),
+                  (4, partial), (5, expired), (6, expired), (7, expired))
+        self.assertEqual(self.actions, [(0, "f3"), (6, 855, 283)])
+
+    def test_timeout_requotes_once_waits_through_delayed_shop_and_resumes_on_progress(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        local = self.quest(minutes=1, location="瑶池西")
+        expired = self.expired()
+        advanced = self.quest(ring=55)
+        self.price.side_effect = [4607, 4607, 5210, 5210]
+        self.play((0, self.shop), (1, local), (2, local), (3, self.panel()), (4, self.panel()),
+                  (5, local), (10, expired), (15, local), (61, local), (66, expired),
+                  (71, expired), (72, expired), (74, self.shop), (76, self.shop), (80, self.shop),
+                  (85, expired), (90, expired), (95, advanced), (100, advanced), (101, self.main))
+        self.assertEqual(self.actions, [(0, "f3"), (2, "f4"), (4, 353, 488), (71, 855, 283),
+                                        (74, 792, 676), (101, 832, 281)])
+        self.assertEqual(self.cfg["tasks"]["experience"]["gold_limit"], 4000)
+        for text in ("4,607 金币", "5,210 金币", "寻物耗时 71 秒", "结果未确认", "已推进至第55环"):
+            self.assertIn(text, "".join(self.logs))
+
+    def test_timeout_revoked_on_changed_item_panel_progress_or_stale_quote(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        expired = self.expired()
+        changed = self.quest(body=["帮毛驴张找到金兰花（拥有0/1）"])
+        for frames in [
+            [(1, changed), (2, expired), (3, expired)],
+            [(1, expired), (2, expired), (3, self.panel())],
+            [(1, expired), (2, expired), (3, self.quest(ring=55))],
+            [(1, expired), (2, expired), (3, self.frame())],
+            [(1, expired), (2, expired), (18, expired)],
+        ]:
+            with self.subTest(at=frames[-1][0]):
+                self.actions.clear()
+                self.play((0, self.shop), *frames, (frames[-1][0] + 1, self.shop))
+                self.assertFalse(any(action[1:] == (792, 676) for action in self.actions))
+
+    def test_timeout_isolated_by_window_lower_price_and_unconfirmed_result(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        self.cfg["targets"]["multi"] = True
+        expired = self.expired()
+        other = self.quest(ring=140)
+        self.price.side_effect = [4607, 4607, 4607, 4607, 3900, 3900]
+        self.play((0, self.shop), (0, self.shop), (1, expired), (1, other),
+                  (2, expired), (2, other), (3, self.shop), (3, self.panel()),
+                  (8, self.shop), (8, self.panel()), (13, expired), (13, self.frame()),
+                  (18, expired), (18, self.frame()), (23, self.shop), (23, self.frame()))
+        self.assertEqual(self.actions, [((0, 0), "f3"), ((1, 0), "f3"), ((0, 2), 855, 283),
+                                        ((1, 2), "f4"), ((0, 3), 792, 676), ((1, 8), 353, 488)])
+        self.assertNotIn("成功", "".join(self.logs))
+
+    def test_timeout_rejects_inconsistent_quotes_missing_button_and_currency_change(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        expired = self.expired()
+        no_button = self.frame(gold_title=(467, 150), gold_coin=(363, 306))
+        silver = self.frame(silver_cost=(327, 632), silver_buy=(801, 649), silver_coin=(369, 632))
+        for shop, prices in [(self.shop, [5100, 5101]), (self.shop, [None]), (no_button, []), (silver, [])]:
+            self.price.side_effect = [4607, 4607, *prices]
+            self.actions.clear()
+            self.play((0, self.shop), (1, expired), (2, expired), (3, shop), (10, self.shop))
+            self.assertEqual(self.actions, [(0, "f3"), (2, 855, 283)])
+
+    def test_timeout_never_pays_after_map_failure_dry_run_or_stop(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        page = self.panel(["瑶池东", "瑶池南", "瑶池北"])
+        expired = self.expired()
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
+                  *((t, page) for t in range(3, 20)), (25, expired), (30, expired), (35, self.shop))
+        self.assertIn("未找到瑶池西", "".join(self.logs))
+        self.assertFalse(any(t >= 25 for t, *_ in self.actions))
+        self.actions.clear()
+        self.play((0, self.shop), (1, expired), (2, expired), (3, self.shop), stop_during_ocr=True)
+        self.assertEqual(self.actions, [(0, "f3")])
+        self.actions.clear()
+        self.cfg["tasks"]["experience"]["dry_run"] = True
+        self.play((0, self.shop), (1, expired), (2, expired), (3, self.shop))
+        self.assertFalse(self.actions)
+
+    def test_timeout_confirmed_fulfillment_records_result_before_npc(self):
+        self.cfg["tasks"]["experience"]["timeout_buy"] = True
+        expired = self.expired()
+        complete = self.quest(body=["帮毛驴张找到魔兽要诀（拥有1/1）"])
+        self.play((0, self.shop), (1, expired), (2, expired), (3, self.shop),
+                  (4, complete), (9, complete), (10, self.main))
+        self.assertIn("超时购买后确认物品已齐", "".join(self.logs))
+        self.assertEqual(self.actions[-1], (10, 832, 281))
+
     def test_transient_short_time_needs_confirmation(self):
         self.play((0, self.shop), (1, self.quest(minutes=1)), (2, self.quest()),
                   (3, self.quest()), (62, self.panel()), (63, self.panel()))

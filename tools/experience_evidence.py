@@ -107,6 +107,10 @@ def check(rows, expect, records=()):
             if npc_pair(previous, row):
                 found.add("npc")
             if q and old and all(q[k] == old[k] for k in ("ring", "stage", "item", "target", "needed")):
+                if (q.get("timeout_point") and old.get("timeout_point")
+                        and old["owned"] == q["owned"] < q["needed"]
+                        and not row.get("builtin_chain") and not previous.get("builtin_chain")):
+                    found.add("timeout")
                 if origin and (q["ring"] > origin or
                                (q["ring"] == origin and q["stage"] != "寻物")):
                     found.add("progress")

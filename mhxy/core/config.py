@@ -253,6 +253,7 @@ DEFAULT_CONFIG = {
             "silver_limit": None,  # None 表示无上限，0 表示由玩家购买
             "gold_limit": 0,
             "auto_afk": False,
+            "timeout_buy": False,
             "loop": {"match_threshold": 0.85, "after_click_wait_sec": 0.35,
                      "round_interval_sec": 0.8},
             "templates": {"exp_battle": None, "exp_chain": None, "exp_submit": None},
