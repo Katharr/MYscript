@@ -1,0 +1,184 @@
+"""一次超限寻物只属于一个窗口。每轮最多发一个动作，不在窗口内等待。"""
+from dataclasses import dataclass
+
+import cv2
+import re
+
+from ..core import accounts
+from .experience_scene import Quest, main_map, map_cards, marker, read_quest
+from .experience_shop import SIZE, Shop
+
+
+def product_name(shop: Shop, reader):
+    if shop.layout.payable:
+        reader.read_cards(shop)
+    card = shop.selected
+    if not card or shop.problem:
+        return "商品名未读准"
+    x, y = card.pos
+    roi = shop.image[y-50:y-14, x-17:x+card.width]
+    result = accounts.recognize_line(cv2.resize(roi, None, fx=2, fy=2))
+    if result and result[1] >= .85 and re.fullmatch(r"[\u4e00-\u9fff·]+", result[0].strip()):
+        return result[0].strip()
+    return "商品名未读准"
+
+
+def screen_point(scene, x, y):
+    h, w = scene.img.shape[:2]
+    return scene.to_screen(x*w/SIZE[0], y*h/SIZE[1])
+
+
+@dataclass
+class Search:
+    product: str
+    price: int
+    currency: str
+    next_check: float
+    phase: str = "closing"
+    quest: Quest | None = None
+    candidate: Quest | None = None
+    deadline: float | None = None
+    page: tuple = ()
+    before_turn: tuple = ()
+    direction: str = "left"
+    unchanged: int = 0
+    turns: int = 0
+    misses: int = 0
+    waiting: int = 0
+
+    def pending(self, ctx, reason):
+        if self.phase != "pending":
+            ctx.log(f"寻物待处理：{reason}，不自动超限购买。", level="warn")
+            self.phase = "pending"
+
+    def step(self, ctx, scene, shop, now, reader):
+        """返回 True 表示已确认任务推进，下一轮可恢复常规点击。"""
+        if self.deadline is not None and now >= self.deadline:
+            self.pending(ctx, "寻物时间已用尽，等待复核任务状态")
+        if self.phase in ("watching", "pending"):
+            self.next_check = now + 5
+        if shop:
+            self.candidate = None
+            if (self.phase in ("closing", "fallback") and not shop.problem
+                    and shop.currency == self.currency and shop.price(shop.selected) == self.price
+                    and not ctx.should_stop()):
+                if self.phase == "closing":
+                    ctx.mouse.right_click(*screen_point(scene, 475, 385))
+                    ctx.log("商店仍在，尝试右键退出。")
+                    self.phase = "fallback"
+                    self.next_check = now + 1
+                else:
+                    self.pending(ctx, "商店未关闭")
+            return False
+        image = cv2.resize(scene.img, SIZE)
+        if marker(image, reader.icons, "afk", 475, 146):
+            self.candidate = None
+            if (self.phase == "opening" and self.quest
+                    and marker(image, reader.icons, "afk_controls", 204, 579)):
+                self.choose_map(ctx, scene, image, now, reader.icons, self.quest.target)
+            return False
+        location = main_map(image, reader.icons)
+        if not location:
+            self.candidate = None
+            return False
+        current = read_quest(image)
+        if not current or ctx.should_stop():
+            self.candidate = None
+            return False
+        if self.phase == "travelling" and self.quest and location == self.quest.target:
+            self.phase = "watching"
+            ctx.log(f"已到达{location}，每约 5 秒检查一次经验链。")
+            self.next_check = now + 5
+        elif self.phase in ("opening", "travelling"):
+            self.waiting += 1
+            if self.waiting >= 8:
+                self.pending(ctx, "未确认挂机面板或到达目标地图")
+        return self.observe(ctx, current, now)
+
+    def choose_map(self, ctx, scene, image, now, icons, target):
+        if self.deadline is None or now >= self.deadline:
+            self.pending(ctx, "寻物时间已用尽")
+            return
+        cards = map_cards(image)
+        page = tuple((x, name) for x, y, name in cards)
+        previous, self.page = self.page, page
+        if ctx.should_stop():
+            return
+        if not cards or page != previous:
+            self.misses += 1
+            if self.misses >= 6:
+                self.pending(ctx, "地图列表未读准")
+            return
+        self.misses = 0
+        matches = [(x, y) for x, y, name in cards if name == target]
+        if len(matches) == 1:
+            if ctx.mouse.click(*screen_point(scene, *matches[0])) is False:
+                self.pending(ctx, "地图点击未执行")
+                return
+            self.phase = "travelling"
+            self.waiting = 0
+            ctx.log(f"已点击{target}，等待面板关闭并确认到达。")
+            return
+        if matches:
+            self.pending(ctx, "地图名称重复")
+            return
+        # 同一页点两次仍未变化才认作边界。向右时允许经过起始页。
+        names = tuple(name for x, y, name in cards)
+        self.unchanged = self.unchanged + 1 if names == self.before_turn else 0
+        left = marker(image, icons, "afk_left", 69, 360)
+        right = marker(image, icons, "afk_right", 878, 360)
+        if self.direction == "left" and (not left or self.unchanged >= 2 or self.turns >= 12):
+            self.direction = "right"
+            self.unchanged = 0
+        arrow = left if self.direction == "left" else right
+        if not arrow or self.unchanged >= 2 or self.turns >= 36:
+            self.pending(ctx, f"未找到{target}，已停止翻页")
+            return
+        if ctx.should_stop():
+            return
+        if ctx.mouse.click(*screen_point(scene, *arrow)) is False:
+            self.pending(ctx, "翻页点击未执行")
+            return
+        self.turns += 1
+        self.before_turn = names
+        self.page = ()
+        self.next_check = now + .6
+        ctx.log("挂机地图向" + ("左" if self.direction == "left" else "右") + "翻页。")
+
+    def observe(self, ctx, current: Quest, now):
+        previous, self.candidate = self.candidate, current
+        confirmed = previous and (previous.ring, previous.stage, previous.item, previous.target) == (
+            current.ring, current.stage, current.item, current.target)
+        if self.quest and (current.ring > self.quest.ring or
+                           (current.ring == self.quest.ring and current.stage != "寻物")):
+            if confirmed:
+                ctx.log(f"第{self.quest.ring}环寻物成功，已推进至第{current.ring}环"
+                        f"「{current.stage}」，恢复经验链。", level="hit")
+                return True
+            return False
+        if current.stage != "寻物":
+            return False
+        if self.quest and (current.ring != self.quest.ring or current.item != self.quest.item
+                           or (current.target and current.target != self.quest.target)):
+            return False
+        if current.minutes:
+            end = now + min(20, current.minutes)*60
+            self.deadline = min(self.deadline, end) if self.deadline is not None else end
+        if not previous or not confirmed:
+            return False
+        if self.quest is None:
+            self.quest = current
+            ctx.log(f"第{current.ring}环，需求「{current.item}」（拥有{current.owned}/{current.needed}），"
+                    f"目标{current.target or '未读准'}，剩余"
+                    + (f"{current.minutes}分钟。" if current.minutes is not None else "时间未读准。"))
+        if (not current.minutes and not previous.minutes) or not current.target:
+            self.pending(ctx, "没有可用寻物时间或地图")
+        elif (self.phase in ("closing", "fallback") and current.minutes and previous.minutes
+              and current.owned < current.needed and not ctx.should_stop()):
+            if ctx.send_hotkey("afk"):
+                self.phase = "opening"
+                self.next_check = now + 1
+                ctx.log("已发送挂机快捷键，等待选图。")
+            else:
+                self.pending(ctx, "挂机快捷键未执行")
+        return False

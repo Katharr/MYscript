@@ -1,0 +1,210 @@
+"""沿用真实轮转、商店模板与输入接口，只替换窗口、时钟、截图和 OCR。"""
+import copy
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from mhxy.core.config import DEFAULT_CONFIG
+from mhxy.core.context import TaskContext
+from mhxy.core.window import ScaledScene
+from mhxy.tasks.experience import ExperienceTask
+from mhxy.tasks.experience_shop import ShopReader, SIZE
+
+
+class AfkTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = copy.deepcopy(DEFAULT_CONFIG)
+        self.cfg["tasks"]["experience"].update(auto_afk=True, dry_run=False, gold_limit=4000)
+        self.cfg["hotkeys"].update(close_panel=["f3"], afk=["f4"])
+        self.cfg["targets"]["multi"] = False
+        self.icons = ShopReader().icons
+        self.actions = []
+        self.logs = []
+        self.shop = self.frame(gold_title=(467, 150), gold_buy=(782, 656),
+                               gold_coin=(363, 306), chain=(824, 260))
+        self.shop[260:290, 351:491] = (113, 216, 253)
+        price = patch("mhxy.tasks.experience_shop.read_amount", return_value=4607)
+        self.price = price.start()
+        self.addCleanup(price.stop)
+        product = patch("mhxy.core.accounts.recognize_line", return_value=("火属性吸收", .98))
+        self.line = product.start()
+        self.addCleanup(product.stop)
+        self.main = self.frame(task_tab=(800, 171), mall=(32, 236), chain=(822, 261))
+        self.rows = {}
+
+    def quest(self, ring=54, minutes=18, location="两界山", stage="寻物", body=None):
+        frame = self.main.copy()
+        lines = body if body is not None else [
+            "帮毛驴张找到魔兽要诀（", "拥有0/1），在瑶池西击败",
+            "怪物有概率获得任务物", f"品，剩余时间{minutes}分钟。",
+        ]
+        boxes = [(f"经验链-{stage}（{ring}/200）", .99, 105, 26, 175, 19)]
+        boxes.extend((s, .99, 104, 52+i*17, 170, 17) for i, s in enumerate(lines))
+        self.rows[id(frame)] = (location, boxes)
+        return frame
+
+    def frame(self, **icons):
+        image = np.full((771, 951, 3), 240, dtype="uint8")
+        for key, (x, y) in icons.items():
+            icon = self.icons[key]
+            h, w = icon.shape[:2]
+            image[y-h//2:y-h//2+h, x-w//2:x-w//2+w] = icon
+        return image
+
+    def panel(self, names=("瑶池东", "瑶池西", "瑶池南", "瑶池北")):
+        image = self.frame(afk=(475, 146), afk_controls=(204, 579),
+                           afk_left=(69, 360), afk_right=(878, 360))
+        boxes = []
+        for x, name in zip((90, 276, 460, 645, 780), names):
+            boxes.append((name, .99, x, 28, 60, 21))
+            boxes.append(("88~91级", .99, x, 61, 64, 17))
+        self.rows[id(image)] = ("", boxes)
+        return image
+
+    def play(self, *frames, stop_during_ocr=False):
+        mouse = Mock()
+        ctx = TaskContext(self.cfg, lambda msg, level: self.logs.append(msg), mouse=mouse)
+        steps = iter(frames)
+
+        def activate(index):
+            try:
+                self.now, self.image = next(steps)
+                self.index = index
+            except StopIteration:
+                ctx.stop()
+                return False
+            return True
+
+        def record(*args):
+            stamp = (self.index, self.now) if self.cfg["targets"]["multi"] else self.now
+            self.actions.append((stamp, *args))
+            return True
+
+        def boxes(roi):
+            if stop_during_ocr and self.now == 2:
+                ctx.stop()
+            return self.rows[id(self.image)][1]
+
+        mouse.send_hotkey.side_effect = lambda keys: record(*keys)
+        mouse.right_click.side_effect = lambda x, y: record("right", x, y)
+        mouse.click.side_effect = record
+        rect = (10, 20, *SIZE)
+        count = 2 if self.cfg["targets"]["multi"] else 1
+        windows = [SimpleNamespace(activate=lambda n=i: activate(n), rect=lambda: rect,
+                                   _win=SimpleNamespace(_hWnd=i+1)) for i in range(count)]
+        ctx.select_windows = lambda: windows
+        ctx.window_labels = lambda wins: ["甲", "乙"]
+        with (patch("mhxy.core.window.grab_scene", side_effect=lambda *a: ScaledScene(rect, img=self.image)),
+              patch("mhxy.core.accounts.recognize_boxes", side_effect=boxes),
+              patch("mhxy.tasks.experience.monotonic", side_effect=lambda: self.now),
+              patch("mhxy.tasks.base.time") as clock):
+            self.line.side_effect = lambda roi: (self.rows.get(id(self.image), ("火属性吸收",))[0], .99)
+            clock.time.side_effect = iter(range(10000))
+            self.assertEqual(ExperienceTask().run(ctx), "stopped", self.logs)
+
+    def test_confirm_over_limit_close_then_right_click_only_if_shop_persists(self):
+        self.play((0, self.shop), (.3, self.shop), (2, self.shop), (4, self.frame()))
+        self.assertEqual(self.actions, [(0, "f3"), (2, "right", 485, 405)])
+        self.assertIn("火属性吸收", "".join(self.logs))
+        self.assertIn("4,607 金币", "".join(self.logs))
+
+    def test_confirm_only_own_quest_on_main_screen_before_afk(self):
+        adjacent = self.quest(body=["帮毛驴张找到魔兽要诀（", "拥有0/1）",
+                                    "玄武-战备（3/10）", "在瑶池北击败怪物，剩余时间12分钟"])
+        self.play((0, self.shop), (1, adjacent), (2, self.frame()), (3, self.quest()),
+                  (4, self.quest()))
+        self.assertEqual(self.actions, [(0, "f3"), (4, "f4")])
+        for word in ["第54环", "魔兽要诀", "0/1", "瑶池西", "18分钟"]:
+            self.assertIn(word, "".join(self.logs))
+        self.assertNotIn("瑶池北", "".join(self.logs))
+
+    def test_same_map_still_starts_once_and_waits_for_panel_to_close(self):
+        local = self.quest(location="瑶池西")
+        panel = self.panel()
+        self.play((0, self.shop), (1, local), (2, local), (3, panel), (4, panel),
+                  (6, panel), (7, local), (8, local))
+        self.assertEqual(self.actions, [(0, "f3"), (2, "f4"), (4, 353, 488)])
+        self.assertIn("已到达瑶池西", "".join(self.logs))
+
+    def test_scroll_left_then_right_after_boundary_and_only_click_complete_name(self):
+        start = self.panel(["瑶池东", "瑶池南", "瑶池北", "瑶池西侧", "瑶池西"])
+        left = self.panel(["两界山", "长安城", "建邺城", "花果山"])
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
+                  (3, start), (4, start), (5, left), (6, left), (7, left), (8, left),
+                  (9, left), (10, left), (11, start), (12, start),
+                  (13, self.panel()), (14, self.panel()))
+        self.assertEqual(self.actions[2:], [(4, 79, 380), (6, 79, 380), (8, 79, 380),
+                                            (10, 888, 380), (12, 888, 380), (14, 353, 488)])
+
+    def test_stuck_list_ends_pending_without_buying(self):
+        page = self.panel(["瑶池东", "瑶池南", "瑶池北"])
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
+                  *((t, page) for t in range(3, 26)), (30, self.shop))
+        self.assertEqual([xy for t, *xy in self.actions[2:]],
+                         [[79, 380], [79, 380], [888, 380], [888, 380]])
+        self.assertIn("未找到瑶池西", "".join(self.logs))
+
+    def test_advance_needs_two_checks_and_resumes_only_on_next_round(self):
+        local = self.quest(location="瑶池西", minutes=17)
+        for advanced in [self.quest(ring=55), self.quest(stage="上交", body=[])]:
+            self.actions.clear()
+            self.logs.clear()
+            self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
+                      (3, self.panel()), (4, self.panel()), (6, local),
+                      (7, advanced), (8, advanced), (11, advanced), (16, self.frame()),
+                      (21, local), (26, advanced), (31, advanced), (32, self.main))
+            self.assertEqual(self.actions[3:], [(32, 832, 281)])
+            self.assertEqual("".join(self.logs).count("寻物成功"), 1)
+
+    def test_deadline_starts_at_first_read_and_never_extends(self):
+        local = self.quest(location="瑶池西", minutes=20)
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()),
+                  (90, self.panel()), (91, self.panel()), (100, local), (1081, self.frame()),
+                  (1090, self.shop))
+        self.assertIn("寻物待处理", "".join(self.logs))
+        self.assertEqual(len(self.actions), 3)
+
+    def test_missing_time_rechecked_then_pending_and_no_purchase(self):
+        expired = self.quest(body=["帮毛驴张找到魔兽要诀（", "拥有0/1）"])
+        self.play((0, self.shop), (1, expired), (2, expired), (8, self.shop))
+        self.assertEqual(self.actions, [(0, "f3")])
+        self.assertIn("寻物待处理", "".join(self.logs))
+
+    def test_other_window_buys_at_silver_limit_while_first_is_searching(self):
+        self.cfg["targets"]["multi"] = True
+        self.cfg["tasks"]["experience"]["silver_limit"] = 4607
+        silver = self.frame(silver_cost=(327, 632), silver_buy=(801, 649), silver_coin=(369, 632))
+        self.play((0, self.shop), (0, silver), (1, self.quest()), (1, self.frame()),
+                  (2, self.quest()), (2, self.main), (3, self.panel()), (3, self.main),
+                  (4, self.panel()), (4, self.main))
+        self.assertEqual(self.actions[:3], [((0, 0), "f3"), ((1, 0), 811, 669), ((0, 2), "f4")])
+        self.assertIn(((0, 4), 353, 488), self.actions)
+        self.assertIn(((1, 4), 832, 281), self.actions)
+        self.assertTrue(any("[甲]" in line and "4,607 金币" in line for line in self.logs))
+
+    def test_dry_and_emergency_stop_during_recognition(self):
+        self.cfg["tasks"]["experience"]["dry_run"] = True
+        self.play((0, self.shop))
+        self.assertFalse(self.actions)
+        self.assertIn("演练：火属性吸收", "".join(self.logs))
+        self.cfg["tasks"]["experience"]["dry_run"] = False
+        self.play((0, self.shop), (1, self.quest()), (2, self.quest()), stop_during_ocr=True)
+        self.assertEqual(self.actions, [(0, "f3")])
+
+    def test_only_confirmed_over_limit_triggers_search(self):
+        silver = self.frame(silver_cost=(327, 632), silver_buy=(801, 649), silver_coin=(369, 632))
+        for limit, amounts, actions in [(0, [4607], []), (4000, [None], []),
+                                        (4000, [4607, None], []), (4000, [4607, 4608], []),
+                                        (4607, [4607, 4607], [(0, 811, 669)]),
+                                        (None, [None], [(0, 811, 669)]),
+                                        (4000, [4607, 4607], [(0, "f3")])]:
+            self.cfg["tasks"]["experience"]["silver_limit"] = limit
+            self.price.side_effect = amounts
+            self.actions.clear()
+            self.play((0, silver))
+            self.assertEqual(self.actions, actions)
+        self.actions.clear()
+        self.play((0, self.frame(silver_cost=(327, 632), silver_buy=(801, 649))))
+        self.assertFalse(self.actions)

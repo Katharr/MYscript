@@ -5,6 +5,7 @@ from time import monotonic
 from ..core import window as win
 from .base import register
 from .freeclick import FreeClickTask
+from .experience_afk import Search, product_name, screen_point
 from .experience_shop import ASSETS, SIZE, Layout, Shop, ShopReader, same_name
 
 STEPS = (("battle", "开始战斗"), ("chain", "经验任务链"), ("submit", "上交"))
@@ -69,8 +70,9 @@ class ExperienceTask(FreeClickTask):
         ("exp_" + key, label, "已有内置图，需要替换时仅框文字") for key, label in STEPS
     ], "watchlist": False}
 
-    @classmethod
-    def selected_items(cls, tc):
+    @staticmethod
+    def selected_items(tc):
+        cls = ExperienceTask
         overrides = tc.get("templates") or {}
         return [{"name": label, "template": overrides.get(key) or cls.BUILTIN_TEMPLATES[key],
                  "override": key if overrides.get(key) else None}
@@ -78,7 +80,7 @@ class ExperienceTask(FreeClickTask):
 
     def _calib_size(self, ctx):
         # 内置三图与商店图均来自同一尺寸，专属标定另按自身尺寸组匹配。
-        return SIZE
+        return list(SIZE)
 
     def _match_item(self, ctx, scene, item, template, threshold):
         if not item["override"]:
@@ -113,13 +115,25 @@ class ExperienceTask(FreeClickTask):
         self.limits = {key: tc.get(key + "_limit", -1) for key in CURRENCY}
         self.reader = ShopReader()
         self.visits = {}
+        self.searches = {} if tc.get("auto_afk") is True else None
         ctx.log("经验链单笔上限：" + "，".join(
             CURRENCY[k] + ("无上限" if v is None else str(v)) for k, v in self.limits.items()))
         return self._run_loop(ctx)
 
     def _click_one_round(self, ctx, items, regions, threshold, after_click, dry_run):
         # 购买页优先。直购和等待结果期间，不让背景流程图抢先改变画面。
-        if ctx.should_stop() or self._purchase(ctx, dry_run):
+        if ctx.should_stop():
+            return 0
+        hwnd = self._window_key(ctx)
+        if self.searches and hwnd in self.searches:
+            search = self.searches[hwnd]
+            now = monotonic()
+            if not dry_run and now >= search.next_check:
+                scene, shop = self._read(ctx)
+                if scene and not ctx.should_stop() and search.step(ctx, scene, shop, now, self.reader):
+                    del self.searches[hwnd]
+            return 0
+        if self._purchase(ctx, dry_run):
             return 0
         hits = super()._click_one_round(ctx, items, regions, threshold, after_click, dry_run)
         if hits and not dry_run and not ctx.should_stop():
@@ -141,9 +155,7 @@ class ExperienceTask(FreeClickTask):
     def _click(ctx, scene, point):
         if ctx.should_stop():
             return False
-        h, w = scene.img.shape[:2]
-        x, y = point
-        return ctx.mouse.click(*scene.to_screen(x*w/SIZE[0], y*h/SIZE[1])) is not False
+        return ctx.mouse.click(*screen_point(scene, *point)) is not False
 
     @staticmethod
     def _window_key(ctx):
@@ -180,7 +192,7 @@ class ExperienceTask(FreeClickTask):
             return
         if not visit.attempts:
             self._buy(ctx, visit, shop, dry)
-            return bool(visit.attempts)
+            return bool(visit.attempts) or bool(self.searches and hwnd in self.searches)
         if dry:
             return
         if not shop.unchanged_since(visit.before_click):
@@ -245,13 +257,38 @@ class ExperienceTask(FreeClickTask):
             return
         self._buy(ctx, visit, updated, False, expected_price=price)
 
+    searches: dict[int, Search] | None = None
+
+    def _start_search(self, ctx, visit, shop, price, dry):
+        unit = CURRENCY[shop.currency]
+        _, latest = self._read(ctx)
+        if (not latest or latest.problem or latest.layout != shop.layout
+                or latest.currency != shop.currency or latest.price(latest.selected) != price):
+            visit.recheck(ctx, "超限报价未确认")
+            return
+        name = product_name(latest, self.reader)
+        message = f"{name} 报价 {price:,} {unit}超过单笔上限"
+        if dry:
+            visit.warn(ctx, "演练：" + message + "，将退出商店挂机寻物")
+            return
+        if ctx.should_stop() or self.searches is None:
+            return
+        hwnd = self._window_key(ctx)
+        self.searches[hwnd] = Search(name, price, shop.currency, monotonic() + 1)
+        self.visits.pop(hwnd, None)
+        ctx.log(message + "，暂停常规点击，退出商店寻物。")
+        ctx.send_hotkey("close_panel")
+
     def _buy(self, ctx, visit, shop, dry, expected_price=None):
         card = shop.selected
         price = shop.price(card)
         limit = self.limits[shop.currency]
         reason = check_limit(shop.currency, price, limit)
         if reason:
-            if visit.attempts:
+            if (self.searches is not None and not visit.attempts and valid_limit(limit)
+                    and limit and price is not None and price > limit):
+                self._start_search(ctx, visit, shop, price, dry)
+            elif visit.attempts:
                 visit.hold(ctx, reason)
             else:
                 visit.warn(ctx, reason)

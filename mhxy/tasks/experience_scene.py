@@ -1,0 +1,96 @@
+"""经验链寻物画面。坐标与商店共用 951×771 基准，OCR 只读对应区域。"""
+from dataclasses import dataclass
+import re
+import unicodedata
+
+import cv2
+
+from ..core import accounts, vision
+
+
+@dataclass(frozen=True)
+class Quest:
+    ring: int
+    stage: str
+    item: str = ""
+    owned: int = 0
+    needed: int = 0
+    target: str = ""
+    minutes: int | None = None
+
+
+def marker(image, icons, key, x, y, margin=9):
+    icon = icons.get(key)
+    if icon is None:
+        return None
+    h, w = icon.shape[:2]
+    left, top = x-w//2-margin, y-h//2-margin
+    hit = vision.match(image[top:top+h+2*margin, left:left+w+2*margin], icon, .78)
+    return (left+hit[0], top+hit[1]) if hit else None
+
+
+def main_map(image, icons):
+    # Alt+G 在战斗中是捕捉。必须同时看到主界面两侧控件和左上角地图。
+    if not (marker(image, icons, "task_tab", 800, 171)
+            and marker(image, icons, "mall", 32, 236)):
+        return None
+    result = accounts.recognize_line(cv2.resize(image[75:106, 92:187], None, fx=2, fy=2,
+                                                interpolation=cv2.INTER_CUBIC))
+    if result and result[1] >= .85 and re.fullmatch(r"[\u4e00-\u9fff]{2,9}", result[0].strip()):
+        return result[0].strip()
+
+
+def task_rows(image):
+    lines = []
+    for text, confidence, x, y, w, h in sorted(
+            accounts.recognize_boxes(image[237:526, 740:]), key=lambda b: (b[3], b[2])):
+        if confidence < .80 or h < 10:
+            continue
+        text = "".join(unicodedata.normalize("NFKC", text).split())
+        if lines and abs(y-lines[-1][0]) < 7:
+            lines[-1][1].append((x, text))
+        else:
+            lines.append((y, [(x, text)]))
+    return [(y, "".join(t for x, t in sorted(parts))) for y, parts in lines]
+
+
+HEADER = re.compile(r"经验(?:任务)?链[-一—](寻物|战斗|寻人|上交|交付|提交)\((\d{1,3})/200\)")
+
+
+def read_quest(image):
+    rows = task_rows(image)
+    titles = [(i, match) for i, (_, text) in enumerate(rows) if (match := HEADER.fullmatch(text))]
+    if len(titles) != 1:
+        return None
+    i, title = titles[0]
+    stage, ring = title[1], int(title[2])
+    if not 1 <= ring <= 200:
+        return None
+    if stage != "寻物":
+        return Quest(ring, stage)
+    last = rows[i][0]
+    body = ""
+    for y, text in rows[i+1:i+8]:
+        # 标题到首行约 26px，正文行距约 17px。遇到另一任务标题或断行即停止。
+        if y-last > (32 if not body else 23) or re.search(r"^[^()拥有]+\(\d+/\d+\)", text):
+            break
+        last = y
+        body += text
+    item = re.search(r"找到([\u4e00-\u9fff·]{1,12})\(?拥有(\d+)/(\d+)\)?", body)
+    if not item or not 0 < int(item[3]) <= 99:
+        return None
+    target = re.search(r"在([\u4e00-\u9fff]{2,9}?)击败", body)
+    minutes = re.search(r"剩余时间:?(\d{1,2})分钟", body)
+    return Quest(ring, stage, item[1], int(item[2]), int(item[3]),
+                 target[1] if target else "", int(minutes[1]) if minutes else None)
+
+
+def map_cards(image):
+    """按名称与等级行的中心配对，排除两端淡出区及滑动中截断的名字。"""
+    labels = accounts.recognize_boxes(image[440:525, 67:882])
+    levels = [x for text, score, x, y, _, _ in labels
+              if score >= .8 and 51 <= y <= 72 and re.fullmatch(r"\d+.*级", text)]
+    return sorted((x+67, y+440, name) for name, score, x, y, width, _ in labels
+                  if score >= .9 and 19 <= y <= 37 and re.fullmatch(r"[\u4e00-\u9fff]{2,9}", name)
+                  and 55 <= x <= 760 and width/2+16 < min(x, 815-x)
+                  and any(abs(x-center) <= 10 for center in levels))

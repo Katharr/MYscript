@@ -65,6 +65,11 @@ class WorkspaceV3Tests(unittest.TestCase):
         gold, gold_unlimited = page.limits["gold"]
         silver, silver_unlimited = page.limits["silver"]
         self.assertFalse(page.live_mode.isChecked())
+        self.assertFalse(page.auto_afk.isChecked())
+        page.auto_afk.click()
+        self.assertTrue(self.cfg["tasks"]["experience"]["auto_afk"])
+        page.refresh_config()
+        self.assertTrue(page.auto_afk.isChecked())
         self.assertTrue(silver_unlimited.isChecked())
         self.assertFalse(silver.isEnabled())
         self.assertEqual(gold.value(), 0)

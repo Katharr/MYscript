@@ -36,7 +36,11 @@ class ExperiencePage(_ConfigTaskPage):
             self.limits[key] = (value, unlimited)
             self.add_control(unit + "单笔上限", row)
             self._edit_controls.append(row)
-        hint = QLabel("等于上限也会买，设为 0 时由你购买。超限后仍会匹配战斗、任务和上交。", self)
+        self.auto_afk = QCheckBox("超限时自动挂机寻物", self)
+        self.auto_afk.clicked.connect(self._save_auto_afk)
+        self._edit_controls.append(self.auto_afk)
+        self.content_layout.addWidget(self.auto_afk)
+        hint = QLabel("等于上限也会买，设为 0 时由你购买。开启寻物后，超限会暂停该角色的常规点击，超时不自动购买。", self)
         hint.setWordWrap(True)
         self.content_layout.addWidget(hint)
         retry = QLabel("币种和应付金额符合要求就直接购买。画面 3 秒未变才匹配「需求」，最多补买一次。", self)
@@ -63,6 +67,7 @@ class ExperiencePage(_ConfigTaskPage):
             return self.cfg
         super().refresh_config()
         tc = cfg_mod.task_config(self.cfg, self.TASK_NAME)
+        self.auto_afk.setChecked(tc.get("auto_afk") is True)
         for key, (value, unlimited) in self.limits.items():
             limit = tc[key + "_limit"]
             unlimited.blockSignals(True)
@@ -75,6 +80,16 @@ class ExperiencePage(_ConfigTaskPage):
                   for key, label, _ in ExperienceTask.CALIBRATION["templates"]]
         self.steps.setText(" → ".join(labels))
         return self.cfg
+
+    def _save_auto_afk(self, checked):
+        if self._busy():
+            return
+        draft = self._draft()
+        tc = cfg_mod.task_config(draft, self.TASK_NAME)
+        tc["auto_afk"] = checked
+        cfg_mod.set_task_config(draft, self.TASK_NAME, tc)
+        self._commit(draft)
+        self.refresh_config()
 
     def _save_limit(self, key):
         if self._busy():

@@ -291,6 +291,7 @@
       "dry_run": true,
       "silver_limit": null,
       "gold_limit": 0,
+      "auto_afk": false,
       "loop": {
         "match_threshold": 0.85,
         "after_click_wait_sec": 0.35,

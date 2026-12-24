@@ -522,6 +522,26 @@ def _get_ocr_engine():
     return _ocr_engine
 
 
+def recognize_boxes(image):
+    """放大小字识别，返回原图坐标的 (文字, 置信度, 中心 x, 中心 y, 宽, 高)。"""
+    engine = _get_ocr_engine()
+    if engine is None or not image.size:
+        return []
+    enlarged = cv2.resize(image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    try:
+        with _ocr_infer_lock:
+            result, _ = engine(enlarged, use_cls=False)
+        boxes = []
+        for points, text, confidence in result or []:
+            xs, ys = zip(*points)
+            boxes.append((str(text), float(confidence),
+                          round((max(xs)+min(xs))/4), round((max(ys)+min(ys))/4),
+                          round((max(xs)-min(xs))/2), round((max(ys)-min(ys))/2)))
+        return boxes
+    except Exception:
+        return []
+
+
 def recognize_line(image):
     """复用本地引擎识别已裁好的单行，保留完整文本和置信度。"""
     engine = _get_ocr_engine()
