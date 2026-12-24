@@ -181,10 +181,13 @@ class Search:
             ctx.log(f"第{current.ring}环，需求「{current.item}」（拥有{current.owned}/{current.needed}），"
                     f"目标{current.target or '未读准'}，剩余"
                     + (f"{current.minutes}分钟。" if current.minutes is not None else "时间未读准。"))
+        # 收齐后任务栏会撤掉地图和倒计时。等待 NPC 按钮或实际换环，不把收齐当作换环。
+        if current.owned >= current.needed:
+            return False
         if (not current.minutes and not previous.minutes) or not current.target:
             self.pending(ctx, "没有可用寻物时间或地图")
         elif (self.phase in ("closing", "fallback") and current.minutes and previous.minutes
-              and current.owned < current.needed and not ctx.should_stop()):
+              and not ctx.should_stop()):
             if ctx.send_hotkey("afk"):
                 self.phase = "opening"
                 self.next_check = now + 1

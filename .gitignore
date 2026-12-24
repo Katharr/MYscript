@@ -23,6 +23,9 @@ __pycache__/
 /captures/
 /templates/
 /docs/*
+!/docs/agents/
+/docs/agents/*
+!/docs/agents/*.md
 !/docs/视觉设计规范.md
 !/docs/ui-v3/
 !/docs/ui-v3/**

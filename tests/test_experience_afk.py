@@ -115,6 +115,69 @@ class AfkTests(unittest.TestCase):
             clock.time.side_effect = iter(range(10000))
             self.assertEqual(ExperienceTask().run(ctx), "stopped", self.logs)
 
+    def unselected_stall(self):
+        return self.frame(gold_title=(467, 150), gold_buy=(782, 656),
+                          gold_coin=(363, 306), gold_need=(292, 270))
+
+    def test_stall_loses_selection_after_buy_then_resumes_chain_without_rebuy(self):
+        self.price.return_value = 280
+        stall = self.unselected_stall()
+        self.play((0, self.shop), (1, stall), (2, stall), (3, stall), (4, stall),
+                  (5, self.main))
+        self.assertEqual(self.actions, [(0, 792, 676), (4, "f3"), (5, 832, 281)])
+        self.assertEqual(self.price.call_count, 2)
+        logs = "".join(self.logs)
+        self.assertLess(logs.index("已点击购买"), logs.index("仍有「需求」商品"))
+
+    def test_transient_unselected_stall_still_buys_before_checking_demand(self):
+        self.price.return_value = 280
+        stall = self.unselected_stall()
+        with patch.object(ShopReader, "has_need") as need:
+            self.play((0, stall), (1, stall), (2, self.shop), (3, self.frame()))
+        need.assert_not_called()
+        self.assertEqual(self.actions, [(2, 792, 676)])
+
+    def test_restart_on_unselected_demand_stall_never_buys_or_repeats_close(self):
+        stall = self.unselected_stall()
+        self.play(*[(t, stall) for t in range(8)])
+        self.assertEqual(self.actions, [(3, "f3"), (4, "right", 485, 405)])
+        self.assertEqual("".join(self.logs).count("摆摊仍未关闭"), 1)
+        self.price.assert_not_called()
+
+    def test_stall_refresh_before_highlight_loss_does_not_prevent_exit(self):
+        self.price.return_value = 280
+        refreshed = self.shop.copy()
+        refreshed[295:310, 390:410] = 0
+        stall = self.unselected_stall()
+        self.play((0, self.shop), (1, refreshed), *[(t, stall) for t in range(2, 6)],
+                  (6, self.main))
+        self.assertIn((5, "f3"), self.actions)
+        self.assertFalse(any(action[1] == "right" for action in self.actions))
+
+    def test_no_stall_fallback_after_changed_screen(self):
+        stall = self.unselected_stall()
+        changed = stall.copy()
+        changed[295:310, 390:410] = 0
+        self.play(*[(t, stall) for t in range(4)], (4, changed), (5, stall))
+        self.assertEqual(self.actions, [(3, "f3")])
+
+    def test_unselected_stall_dry_run_plans_exit_without_input(self):
+        self.cfg["tasks"]["experience"]["dry_run"] = True
+        stall = self.unselected_stall()
+        self.play(*[(t, stall) for t in range(7)])
+        self.assertFalse(self.actions)
+        self.assertEqual("".join(self.logs).count("将退出摆摊"), 1)
+
+    def test_unselected_stall_requires_continuous_frames_and_enabled_currency(self):
+        stall = self.unselected_stall()
+        plain = self.frame(gold_title=(467, 150), gold_buy=(782, 656), gold_coin=(363, 306))
+        self.play((0, stall), (1, stall), (2, self.frame()), (3, stall), (4, stall),
+                  *[(t, plain) for t in range(5, 11)])
+        self.assertFalse(self.actions)
+        self.cfg["tasks"]["experience"]["gold_limit"] = 0
+        self.play(*[(t, stall) for t in range(6)])
+        self.assertFalse(self.actions)
+
     def test_confirm_over_limit_close_then_right_click_only_if_shop_persists(self):
         self.play((0, self.shop), (.3, self.shop), (2, self.shop), (4, self.frame()))
         self.assertEqual(self.actions, [(0, "f3"), (2, "right", 485, 405)])
@@ -227,6 +290,33 @@ class AfkTests(unittest.TestCase):
                   (6, menu), (7, self.frame(submit=(450, 500))))
         self.assertEqual(self.actions[3:], [(6, 775, 415), (7, 460, 520)])
         self.assertIn("恢复经验链", "".join(self.logs))
+
+    def test_npc_after_arrival_and_missing_map_preempts_pending_timer(self):
+        origin = self.quest(ring=107, minutes=19)
+        local = self.quest(ring=107, location="瑶池西", minutes=19)
+        menu = self.frame(chain=(765, 395))
+        for owned in (0, 1):
+            with self.subTest(owned=owned):
+                self.actions.clear()
+                self.logs.clear()
+                returning = self.quest(ring=107, location="长安城", body=[
+                    "帮金銮殿守卫找到魔兽", f"要诀(拥有{owned}/1)"])
+                self.play((0, self.shop), (1, origin), (2, origin), (3, self.panel()),
+                          (4, self.panel()), (5, local), (280, returning), (285, returning),
+                          (286, menu), (287, self.frame(submit=(450, 500))))
+                self.assertEqual(self.actions[3:], [(286, 775, 415), (287, 460, 520)])
+                self.assertEqual("".join(self.logs).count("寻物待处理"), 1 - owned)
+                self.assertEqual("".join(self.logs).count("恢复经验链"), 1)
+
+    def test_npc_button_preempts_close_fallback_open_and_travel_delays(self):
+        menu = self.frame(chain=(765, 395))
+        opening = [(1, self.quest()), (2, self.quest())]
+        for steps, at in [([], .3), ([(1, self.shop)], 1.3), (opening, 2.3),
+                          (opening + [(3, self.panel()), (4, self.panel())], 4.3)]:
+            with self.subTest(at=at):
+                self.actions.clear()
+                self.play((0, self.shop), *steps, (at, menu))
+                self.assertEqual(self.actions[-1], (at, 775, 415))
 
     def test_return_uses_only_configured_chain_template_and_skips_open_panels(self):
         # 用另一张内置小图代替专属标定，避免依赖玩家的模板文件。

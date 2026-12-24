@@ -61,16 +61,20 @@ class Shop:
     payable: tuple = ()
     problem: str = ""
     currency: str | None = None
+    unselected_stall: bool = False
 
     @property
     def selected(self) -> Product | None:
         return next((c for c in self.cards if c.selected), None)
 
     def unchanged_since(self, before):
-        """只比较商店内部，排除外部动画和购买按钮按下效果。"""
         if (self.problem or self.layout != before.layout
                 or self.payable != before.payable or self.currency != before.currency):
             return False
+        return self.same_content(before)
+
+    def same_content(self, before):
+        """只比较商店内部，排除外部动画和购买按钮按下效果。"""
         x, y, col, row, rows, rx, ry, width = self.layout.grid
         right, bottom = self.buy
         x += right - self.layout.buy[0]
@@ -199,7 +203,7 @@ class ShopReader:
         return False
 
     def has_need(self, shop, card):
-        """只在购买未生效后的重选阶段调用。绿色商品图案不能替代「需求」文字。"""
+        """补买重选或确认无高亮的需求摊位。首购核价不依赖角标。"""
         rx, ry = shop.layout.grid[5:7]
         x, y = card.pos
         return self._has_need(shop.image, x+rx, y+ry)
@@ -233,7 +237,8 @@ class ShopReader:
             self.read_cards(shop)
             if not shop.problem:
                 if not shop.selected:
-                    shop.problem = "未定位摆摊高亮商品的标价"
+                    shop.unselected_stall = True
+                    shop.problem = "摆摊商品均未高亮，无法核实应付金额"
                 else:
                     shop.currency = shop.selected.currency
         return shop

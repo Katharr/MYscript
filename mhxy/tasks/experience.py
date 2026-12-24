@@ -15,6 +15,18 @@ RETRY_DELAY = 3.0
 
 
 @dataclass
+class UnselectedStall:
+    shop: Shop
+    since: float
+    observations: int = 1
+    close_at: float | None = None
+
+    def matches(self, shop):
+        return (shop.unselected_stall and shop.cards == self.shop.cards
+                and shop.same_content(self.shop))
+
+
+@dataclass
 class Visit:
     layout: Layout
     attempts: int = 0
@@ -24,11 +36,16 @@ class Visit:
     absent: int = 0
     blocked: bool = False
     notice: str = ""
+    stall: UnselectedStall | None = None
+    exit_attempted: bool = False
+
+    def report(self, ctx, message, level="warn"):
+        if self.notice != message:
+            ctx.log(message, level=level)
+            self.notice = message
 
     def warn(self, ctx, message):
-        if self.notice != message:
-            ctx.log(message + "，继续匹配经验链。", level="warn")
-            self.notice = message
+        self.report(ctx, message + "，继续匹配经验链。")
 
     def hold(self, ctx, message):
         self.blocked = True
@@ -98,10 +115,13 @@ class ExperienceTask(FreeClickTask):
             if hit:
                 h, w = raw.shape[:2]
                 hit = hit[0]*scene.img.shape[1]/w, hit[1]*scene.img.shape[0]/h, hit[2]
-        # 点击上交后可能立刻打开相同布局。用点击前的上交画面确认旧店已关闭。
-        if hit and item["name"] == "上交" and self.visits:
+        # 上交或退出摆摊后点任务按钮可能立刻打开同一布局。用按钮帧确认旧店已关闭。
+        if hit and self.visits:
             hwnd = self._window_key(ctx)
-            if hwnd in self.visits and self.reader.inspect(scene.raw_image) is None:
+            visit = self.visits.get(hwnd)
+            if (visit and (item["name"] == "上交" or
+                           (visit.exit_attempted and item["name"] == "经验任务链"))
+                    and self.reader.inspect(scene.raw_image) is None):
                 self.visits.pop(hwnd)
         return hit
 
@@ -134,20 +154,19 @@ class ExperienceTask(FreeClickTask):
         if self.searches and hwnd in self.searches:
             search = self.searches[hwnd]
             now = monotonic()
-            check_button = search.phase in ("travelling", "watching")
-            if dry_run or (not check_button and now < search.next_check):
+            if dry_run:
                 return 0
             scene, shop = self._read(ctx)
             if not scene or ctx.should_stop():
                 return 0
-            # NPC 菜单会遮住同环的拥有数量。每轮先用常规按钮模板，任务栏 OCR 另行计时。
-            if check_button and not shop:
+            # NPC 菜单会遮住任务栏。所有寻物阶段（含待处理）逐轮匹配按钮，计时只约束后续步骤。
+            if not shop:
                 button = self._chain_button(ctx, scene, items, threshold)
                 if button:
                     if ctx.should_stop() or ctx.mouse.click(*button) is False:
                         return 0
                     del self.searches[hwnd]
-                    ctx.log("挂机后已点击「经验任务链」按钮，恢复经验链。", level="hit")
+                    ctx.log("寻物期间已点击「经验任务链」按钮，恢复经验链。", level="hit")
                     self._interruptible_sleep(ctx, self._jitter(after_click, ctx))
                     return 1
             if now >= search.next_check and search.step(ctx, scene, shop, now, self.reader):
@@ -192,10 +211,12 @@ class ExperienceTask(FreeClickTask):
         return getattr(getattr(ctx.window, "_win", None), "_hWnd", None) or id(ctx.window)
 
     def _purchase(self, ctx, dry):
-        """本轮已发出购买点击或正在等待结果时返回 True，其他情况继续匹配流程图。"""
+        """购买、等待结果或处理无高亮摊位时返回 True，避免点击背景流程图。"""
         hwnd = self._window_key(ctx)
         scene, shop = self._read(ctx)
         visit = self.visits.get(hwnd)
+        if visit and (not shop or not shop.unselected_stall):
+            visit.stall = None
         if ctx.should_stop() or scene is None:
             if visit:
                 visit.stable_since = None
@@ -212,8 +233,12 @@ class ExperienceTask(FreeClickTask):
             visit.absent = 0
         # 任务上交后可能直接出现另一种商店，中间没有两帧空白。
         # 只让完整识别的新布局接管，避免残缺帧重置旧商店的次数。
-        if visit is None or (visit.layout != shop.layout and not shop.problem):
+        if visit is None or (visit.layout != shop.layout and (not shop.problem or shop.unselected_stall)):
             visit = self.visits[hwnd] = Visit(shop.layout)
+        if shop.unselected_stall:
+            visit.stable_since = None
+            self._unselected_stall(ctx, visit, scene, shop, dry)
+            return True
         if visit.blocked:
             return
         if shop.problem:
@@ -241,6 +266,57 @@ class ExperienceTask(FreeClickTask):
         ctx.log("购买后商店画面持续未变，开始匹配「需求」标签。")
         self._retry(ctx, visit, shop)
         return True
+
+    def _unselected_stall(self, ctx, visit, scene, shop, dry):
+        # 商品可能已售出，也可能已买到。不能用剩余商品的标价推断成交或补买。
+        stall = visit.stall
+        now = monotonic()
+        if visit.exit_attempted:
+            if not stall or not stall.matches(shop):
+                visit.stall = None
+                visit.report(ctx, "退出后摊位画面已变化，请自行确认是否需要关店。")
+                return
+            if stall.close_at is None:
+                visit.report(ctx, "摆摊仍未关闭，请自行关闭，脚本不会重复退出。")
+                return
+            if now - stall.close_at < 1 or dry or ctx.should_stop():
+                return
+            stall.close_at = None
+            ctx.log("仍在同一无高亮摊位，尝试右键退出一次。")
+            ctx.mouse.right_click(*screen_point(scene, 475, 385))
+            return
+        if not stall or not stall.matches(shop):
+            visit.stall = UnselectedStall(shop, now)
+            visit.report(ctx, shop.problem + "，暂不购买，等待复核。")
+            return
+        stall.observations += 1
+        if now - stall.since < RETRY_DELAY or stall.observations < 3:
+            return
+        currency = shop.cards[0].currency
+        limit = self.limits[currency]
+        if (not valid_limit(limit) or limit == 0
+                or any(c.currency != currency for c in shop.cards)
+                or (visit.before_click and visit.before_click.currency != currency)):
+            visit.report(ctx, "摆摊币种或上限不符合自动处理条件，请自行处理。")
+            return
+        # 重启时没有上次点击记录，只有需求摊位才可退出。角标本身不能证明上次购买失败。
+        has_need = any(self.reader.has_need(shop, c) for c in shop.cards)
+        if not visit.attempts and not has_need:
+            visit.report(ctx, "未确认需求摊位，请自行选择商品或关闭摆摊。")
+            return
+        result = "仍有「需求」商品" if has_need else "未发现「需求」商品"
+        if dry:
+            visit.report(ctx, f"演练：摆摊持续无高亮，{result}，将退出摆摊，不购买。", level="info")
+            return
+        if ctx.should_stop():
+            return
+        visit.blocked = True
+        visit.exit_attempted = True
+        ctx.log(f"摆摊持续无高亮，{result}，尝试退出摆摊，不补买。")
+        if ctx.send_hotkey("close_panel"):
+            stall.close_at = now
+        else:
+            ctx.log("关闭面板快捷键未执行，请自行关闭摆摊。", level="warn")
 
     def _retry(self, ctx, visit, shop):
         if shop.layout.payable:
@@ -326,10 +402,7 @@ class ExperienceTask(FreeClickTask):
         unit = CURRENCY[shop.currency]
         amount = f"{price:,} {unit}" if price else unit + "（无上限，金额未读准）"
         if dry:
-            message = f"演练：可购买商品，{amount}，不点击。"
-            if visit.notice != message:
-                ctx.log(message, level="hit")
-                visit.notice = message
+            visit.report(ctx, f"演练：可购买商品，{amount}，不点击。", level="hit")
             return
         if ctx.should_stop():
             return

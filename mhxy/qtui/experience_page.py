@@ -43,7 +43,7 @@ class ExperiencePage(_ConfigTaskPage):
         hint = QLabel("等于上限也会买，设为 0 时由你购买。开启寻物后，超限会暂停该角色的常规点击，超时不自动购买。", self)
         hint.setWordWrap(True)
         self.content_layout.addWidget(hint)
-        retry = QLabel("币种和应付金额符合要求就直接购买。画面 3 秒未变才匹配「需求」，最多补买一次。", self)
+        retry = QLabel("首购核价后直接买，不查「需求」。购买后画面 3 秒未变才按「需求」补买一次。摆摊持续无高亮时尝试关店，不补买。", self)
         retry.setWordWrap(True)
         self.content_layout.addWidget(retry)
         self.steps = QLabel(self)
