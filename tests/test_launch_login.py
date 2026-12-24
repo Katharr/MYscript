@@ -131,7 +131,9 @@ class LaunchLoginTests(unittest.TestCase):
                 return seen["switch_retries"] >= 3      # 回查 3 次后才出现“已有角色”
             return True
 
-        with mock.patch.object(task, "_desktop_hwnds", return_value=set()), \
+        with mock.patch("mhxy.tasks.launch_login.win_mod.gw.getAllWindows", return_value=[]) as desktop, \
+             mock.patch.object(task, "_desktop_hwnds", return_value=set()), \
+             mock.patch.object(task, "_resolve_game_window", lambda *_: None), \
              mock.patch.object(task, "_wait_new_window", return_value=_Win()), \
              mock.patch.object(task, "_interruptible_sleep", lambda *a: None), \
              mock.patch.object(task, "_click_template", fake_click), \
@@ -142,6 +144,7 @@ class LaunchLoginTests(unittest.TestCase):
                                       {"after": 0.05, "interval": 0.05, "max": 3},
                                       {"wait_min": 0.2, "wait_max": 0.2}, False)
 
+        desktop.assert_not_called()
         actions = [a for _t, a in events]
         self.assertEqual(result, "ok")
         enter_at = next(t for t, a in events if a == "点击进入游戏")
@@ -179,7 +182,9 @@ class LaunchLoginTests(unittest.TestCase):
                 return seen["start_retries"] >= 3      # 回查“开始游戏”3 次后才出现“进入游戏”
             return True
 
-        with mock.patch.object(task, "_desktop_hwnds", return_value=set()), \
+        with mock.patch("mhxy.tasks.launch_login.win_mod.gw.getAllWindows", return_value=[]) as desktop, \
+             mock.patch.object(task, "_desktop_hwnds", return_value=set()), \
+             mock.patch.object(task, "_resolve_game_window", lambda *_: None), \
              mock.patch.object(task, "_wait_new_window", return_value=_Win()), \
              mock.patch.object(task, "_interruptible_sleep", lambda *a: None), \
              mock.patch.object(task, "_click_template", fake_click), \
@@ -190,6 +195,7 @@ class LaunchLoginTests(unittest.TestCase):
                                       {"after": 0.05, "interval": 0.05, "max": 4},
                                       {"wait_min": 0.0, "wait_max": 0.0}, False)
         self.assertEqual(result, "ok")
+        desktop.assert_not_called()
         self.assertEqual(actions.count("重新点击开始游戏"), 3)
 
     def test_corner_geometry_and_cycle(self):
