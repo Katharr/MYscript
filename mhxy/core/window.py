@@ -188,6 +188,8 @@ _user32.GetWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.UINT]
 _user32.GetWindow.restype = ctypes.wintypes.HWND
 _user32.GetAncestor.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.UINT]
 _user32.GetAncestor.restype = ctypes.wintypes.HWND
+_user32.WindowFromPoint.argtypes = [ctypes.wintypes.POINT]
+_user32.WindowFromPoint.restype = ctypes.wintypes.HWND
 _user32.MonitorFromWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.DWORD]
 _user32.MonitorFromWindow.restype = ctypes.wintypes.HANDLE
 _user32.GetMonitorInfoW.argtypes = [ctypes.wintypes.HANDLE, ctypes.c_void_p]
@@ -405,6 +407,13 @@ def mask_rects(image, base_rect, rects):
     return image
 
 
+def _window_action_stopped():
+    """手动窗口操作没有任务会话，任务内的缩放和移动要响应急停。"""
+    from .input_session import current_session
+    session = current_session()
+    return session is not None and session.stop_event.is_set()
+
+
 class GameWindow:
     """对一个游戏窗口的封装。"""
 
@@ -519,82 +528,75 @@ class GameWindow:
     _GRIP_INSET = 8
 
     def _drag_resize(self, w, h):
-        """用「真人拖拽右下角缩放热区」把窗口调到 [w,h]，闭环按实测尺寸纠偏。
+        """一次连续拖动右下角到目标，再按实际尺寸验收。
 
-        背景：2026-09 更新后的标签外壳对 SetWindowPos 改尺寸【表面成功实则忽略】（elevated 同 IL
-        也一样），只认交互拖拽；缩放热区藏在客户区内缘（NCHITTEST 实测右下 right/bottom 内
-        2~14px 命中 HTBOTTOMRIGHT）；且外壳【锁死纵横比】（单拖一条边也会按比例联动另一维，
-        实测比例约 1.23）——只允许沿比例线整体缩放。
-        故纠偏必须沿比例线【同向】推进：每轮按几何平均缩放比 s=sqrt((w/cw)*(h/ch)) 把热区拖到
-        对应位置（不能宽、高各自独立纠偏，否则两维来回拔河，在锁比例的窗口上永远收敛不了）。
-        基准尺寸若在新外壳上标定（本就在比例线上）可精确命中；旧客户端留下的离线基准只会收敛到
-        最近可达尺寸并返回 False（调用方据此提示重新标定）。
-        前提：本进程与游戏同完整性级别（start.py 已自动 UAC 提权），否则输入会被 UIPI 丢弃。
-        成功(两维误差≤4px)返回 True；窗口失效/达不到（离线基准、超出屏幕）返回 False。"""
-        if not self._win:
-            return False
-        if self.rect() is None:
-            return False
-        # 缩放拖拽必须在前台窗口上进行（非前台首击可能只激活不进拖拽）
-        if not self.activate():
+        MyTabCtrl 锁定内容区比例，外框还包含固定高度的标题栏。拖动以目标
+        右下角为终点，不用每帧回报的旧宽高计算下一步，也不把等步长当作停滞。
+        """
+        if not self._win or _window_action_stopped() or not self.activate():
             return False
         try:
-            vx = _user32.GetSystemMetrics(76)          # SM_XVIRTUALSCREEN
-            vy = _user32.GetSystemMetrics(77)
-            vw = _user32.GetSystemMetrics(78)          # SM_CXVIRTUALSCREEN
-            vh = _user32.GetSystemMetrics(79)
-            inset = self._GRIP_INSET
+            hwnd = self.hwnd()
+            rect = self.rect()
+            if not hwnd or not rect or _window_action_stopped():
+                return False
+            left, top, cw, ch = rect
+            if abs(cw - w) <= 4 and abs(ch - h) <= 4:
+                return True
+            # 窗口偏移只用于截图，拖边要按原生窗口的真实边界。
+            x = left - self.offset[0] + cw - self._GRIP_INSET
+            y = top - self.offset[1] + ch - self._GRIP_INSET
+            dx, dy = w - cw, h - ch
+            vx, vy, vw, vh = (_user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+            if not (vx < x < vx + vw - 1 and vy < y < vy + vh - 1):
+                return False
 
-            def place_cursor(x, y):
-                x = min(max(int(x), vx + 1), vx + vw - 2)
-                y = min(max(int(y), vy + 1), vy + vh - 2)
-                _user32.SetCursorPos(x, y)
+            def active():
+                return not _window_action_stopped() and _user32.GetForegroundWindow() == hwnd
 
-            rr = self.rect()
-            place_cursor(rr[0] + rr[2] - inset, rr[1] + rr[3] - inset)
-            time.sleep(0.15)
+            if not active() or not _user32.SetCursorPos(x, y):
+                return False
+            time.sleep(0.09)
+            point = ctypes.wintypes.POINT(x, y)
+            if (not active() or self.rect() != rect
+                    or toplevel_hwnd(_user32.WindowFromPoint(point)) != hwnd):
+                return False
+            steps = max(5, min(16, math.ceil(math.hypot(dx, dy) / 45)))
             _mouse_button(True)
-            time.sleep(0.12)
-            last_s = None
-            stuck = 0
             try:
-                for _ in range(40):
-                    rr = self.rect()
-                    if rr is None:
+                time.sleep(0.08)
+                for n in range(1, steps + 1):
+                    if not active():
                         return False
-                    cw, ch = rr[2], rr[3]
-                    if abs(cw - w) <= 4 and abs(ch - h) <= 4:
-                        return True
-                    # 几何平均缩放比：沿锁死的比例线同向推进，避免两维拔河
-                    s = ((w / cw) * (h / ch)) ** 0.5
-                    s = min(max(s, 0.90), 1.10)         # 单步最多 ±10%，拟人且防过冲
-                    if last_s is not None and abs(s - last_s) < 0.002:
-                        stuck += 1
-                        if stuck >= 3:                 # 收敛到比例线上最近点仍不达标=基准离线
-                            return False
-                    else:
-                        stuck = 0
-                    last_s = s
-                    place_cursor(rr[0] + cw * s - inset, rr[1] + ch * s - inset)
-                    time.sleep(0.05)
+                    t = n / steps
+                    fraction = t * t * (3 - 2 * t)
+                    px = min(max(x + round(dx * fraction), vx + 1), vx + vw - 2)
+                    py = min(max(y + round(dy * fraction), vy + 1), vy + vh - 2)
+                    if not _user32.SetCursorPos(px, py):
+                        return False
+                    time.sleep(0.018)
+                time.sleep(0.06)
             finally:
                 _mouse_button(False)
-            time.sleep(0.2)
-            rr = self.rect()
-            return rr is not None and abs(rr[2] - w) <= 4 and abs(rr[3] - h) <= 4
+            # 部分客户端只在松手后提交最后几帧。
+            for _ in range(8):
+                if not active():
+                    return False
+                time.sleep(0.05)
+                rr = self.rect()
+                if not rr:
+                    return False
+                if abs(rr[2] - w) <= 4 and abs(rr[3] - h) <= 4:
+                    return True
+            return False
         except Exception:
-            try:
-                _mouse_button(False)
-            except Exception:
-                pass
             return False
 
     def resize_to(self, w, h, move_to=None):
         """把窗口尺寸还原到 [w, h]（可选 move_to=(left,top) 一并复位位置）。
         成功(尺寸误差≤4px)返回 True；否则返回 False（窗口失效/不支持自由缩放/档位吸附不到）。
 
-        两条路径：先试程序化 SetWindowPos（旧客户端/普通窗口直接生效，最便宜）；
-        实测无效（新标签外壳会假装成功并忽略）再退回真人式拖边缩放 _drag_resize。"""
+        标签外壳直接拖边，避免程序缩放被外壳回滚。其它窗口优先使用程序缩放。"""
         if not self._win:
             return False
         w, h = int(w), int(h)
@@ -607,17 +609,21 @@ class GameWindow:
                 rr = self.rect()
                 return rr is not None and abs(rr[2] - w) <= 4 and abs(rr[3] - h) <= 4
 
-            # 路径一：程序化缩放（最多试两次，间隔读真实矩形，忽略「假成功」）
-            try:
-                for _ in range(2):
-                    self._win.resizeTo(w, h)
-                    if move_to is not None:
-                        self._win.moveTo(int(move_to[0]), int(move_to[1]))
-                    time.sleep(0.15)
-                    if reached():
-                        return True
-            except Exception:
-                pass
+            if reached():
+                return move_to is None or self.move_to(*move_to)
+            if _proc_basename(self.hwnd()) != "mytabctrl_x64r.exe":
+                try:
+                    for _ in range(2):
+                        if _window_action_stopped():
+                            return False
+                        self._win.resizeTo(w, h)
+                        if move_to is not None:
+                            self._win.moveTo(int(move_to[0]), int(move_to[1]))
+                        time.sleep(0.15)
+                        if reached():
+                            return True
+                except Exception:
+                    pass
 
             # 路径二：新标签外壳——拖缩放热区（闭环纠偏）
             if self._drag_resize(w, h):
@@ -631,7 +637,7 @@ class GameWindow:
         except Exception:
             return False
 
-    # ---- 归位到屏幕角落（启动登录每完成一个号就摆到下一个角）----
+    # ---- 归位到屏幕角落（启动登录统一调完尺寸后再排列）----
     def hwnd(self):
         """窗口句柄（int）；无效返回 0。"""
         try:
@@ -649,12 +655,16 @@ class GameWindow:
             return False
         left, top = int(left), int(top)
         for _ in range(max(1, int(tries))):
+            if _window_action_stopped():
+                return False
             try:
                 if self._win.isMinimized:
                     self._win.restore()
                     time.sleep(0.15)
             except Exception:
                 pass
+            if _window_action_stopped():
+                return False
             handle = self.hwnd()
             if handle:
                 try:

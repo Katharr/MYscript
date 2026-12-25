@@ -132,11 +132,12 @@ class LaunchLoginTests(unittest.TestCase):
             return True
 
         with mock.patch("mhxy.tasks.launch_login.win_mod.gw.getAllWindows", return_value=[]) as desktop, \
-             mock.patch.object(task, "_desktop_hwnds", return_value=set()), \
-             mock.patch.object(task, "_resolve_game_window", lambda *_: None), \
+             mock.patch.object(task, "_existing_game_hwnds", return_value=set()), \
+             mock.patch.object(task, "_resolve_game_window", return_value=_Win()), \
              mock.patch.object(task, "_wait_new_window", return_value=_Win()), \
              mock.patch.object(task, "_interruptible_sleep", lambda *a: None), \
              mock.patch.object(task, "_click_template", fake_click), \
+             mock.patch.object(task, "_verify_game_identity"), \
              mock.patch.object(task, "_click_roster_role", return_value=True), \
              mock.patch("mhxy.tasks.launch_login.launcher.launch", return_value=(True, "")):
             result = task._run_profile(_RunCtx(cfg), cfg["account_launch"]["profiles"][0],
@@ -165,6 +166,7 @@ class LaunchLoginTests(unittest.TestCase):
         task = LaunchLoginTask()
         actions = []
         seen = {"start_retries": 0}
+        tc["launcher_size"] = [1372, 1016]
 
         class _Win:
             def rect(self): return [0, 0, 800, 600]
@@ -183,11 +185,12 @@ class LaunchLoginTests(unittest.TestCase):
             return True
 
         with mock.patch("mhxy.tasks.launch_login.win_mod.gw.getAllWindows", return_value=[]) as desktop, \
-             mock.patch.object(task, "_desktop_hwnds", return_value=set()), \
-             mock.patch.object(task, "_resolve_game_window", lambda *_: None), \
+             mock.patch.object(task, "_existing_game_hwnds", return_value=set()), \
+             mock.patch.object(task, "_resolve_game_window", lambda *_: _Win() if seen["start_retries"] >= 3 else None), \
              mock.patch.object(task, "_wait_new_window", return_value=_Win()), \
              mock.patch.object(task, "_interruptible_sleep", lambda *a: None), \
              mock.patch.object(task, "_click_template", fake_click), \
+             mock.patch.object(task, "_verify_game_identity"), \
              mock.patch.object(task, "_click_roster_role", return_value=True), \
              mock.patch("mhxy.tasks.launch_login.launcher.launch", return_value=(True, "")):
             result = task._run_profile(_RunCtx(cfg), cfg["account_launch"]["profiles"][0],
@@ -213,48 +216,16 @@ class LaunchLoginTests(unittest.TestCase):
         self.assertEqual([LaunchLoginTask._corner_for(i, order) for i in range(5)],
                          ["top_left", "top_right", "bottom_right", "bottom_left", "top_left"])
 
-    def test_place_after_login_moves_window_to_corner(self):
+    def test_restored_old_game_is_excluded_from_login(self):
         task = LaunchLoginTask()
-        moved = []
-
-        class _Win:
-            def move_to_corner(self, corner, margin=0):
-                moved.append((corner, margin))
-                return [1120, 0, 800, 600]
-
-        logs = []
-
-        class _RunCtx(_Ctx):
-            def should_stop(self): return False
-            def log(self, msg, level="info"): logs.append((level, msg))
-
-        with mock.patch.object(task, "_interruptible_sleep", lambda *a: None), \
-             mock.patch.object(task, "_resolve_game_window", return_value=_Win()):
-            task._place_after_login(_RunCtx(DEFAULT_CONFIG), object(), set(), "top_right", 0.0, 0)
-        self.assertEqual(moved, [("top_right", 0)])
-        self.assertTrue(any("右上" in msg for _lv, msg in logs))
-
-        # corner=None（未开启归位）→ 不移动窗口
-        with mock.patch.object(task, "_interruptible_sleep", lambda *a: None), \
-             mock.patch.object(task, "_resolve_game_window", return_value=_Win()):
-            task._place_after_login(_RunCtx(DEFAULT_CONFIG), object(), set(), None, 0.0, 0)
-        self.assertEqual(moved, [("top_right", 0)])
-
-    def test_desktop_windows_skips_script_own_windows(self):
-        """悬浮日志窗置顶且日志文字含「开始游戏」等字样，绝不能被当成候选窗口。"""
-        task = LaunchLoginTask()
-
-        class _W:
-            def __init__(self, hwnd):
-                self._hWnd, self.isMinimized = hwnd, False
-                self.left, self.top, self.width, self.height = 100, 100, 800, 600
-
-        wins = [_W(11), _W(22)]
-        with mock.patch("mhxy.tasks.launch_login.win_mod.gw.getAllWindows", return_value=wins), \
-             mock.patch("mhxy.tasks.launch_login.win_mod.is_own_window",
-                        side_effect=lambda h: int(h) == 22):
-            got = task._desktop_windows(_Ctx(DEFAULT_CONFIG))
-        self.assertEqual([task._window_hwnd(w) for w in got], [11])
+        old, new = mock.Mock(), mock.Mock()
+        old._win._hWnd, new._win._hWnd = 11, 22
+        ctx = _Ctx(DEFAULT_CONFIG)
+        with mock.patch("mhxy.tasks.launch_login.win_mod.locate_all",
+                        side_effect=[[old], [new, old]]) as scan:
+            before = task._existing_game_hwnds(ctx)
+            self.assertTrue(scan.call_args.kwargs["include_minimized"])
+            self.assertIs(task._resolve_game_window(ctx, before), new)
 
     def test_mask_rects_blanks_own_window_area(self):
         import numpy as np
@@ -280,34 +251,6 @@ class LaunchLoginTests(unittest.TestCase):
 
         grab.assert_called_once_with([100, 200, 800, 600])
         mask_rects.assert_not_called()
-
-    def test_place_after_login_uses_game_window_and_warns_when_missing(self):
-        task = LaunchLoginTask()
-        moved = []
-
-        class _Win:
-            def move_to_corner(self, corner, margin=0):
-                moved.append(corner)
-                return [1120, 0, 800, 600]
-
-        logs = []
-
-        class _RunCtx(_Ctx):
-            def should_stop(self): return False
-            def log(self, msg, level="info"): logs.append((level, msg))
-
-        ctx = _RunCtx(DEFAULT_CONFIG)
-        with mock.patch.object(task, "_interruptible_sleep", lambda *a: None), \
-             mock.patch.object(task, "_resolve_game_window", return_value=_Win()):
-            task._place_after_login(ctx, object(), set(), "top_right", 0.0, 0)
-        self.assertEqual(moved, ["top_right"])
-
-        logs.clear()
-        with mock.patch.object(task, "_interruptible_sleep", lambda *a: None), \
-             mock.patch.object(task, "_resolve_game_window", return_value=None):
-            task._place_after_login(ctx, object(), set(), "bottom_left", 0.0, 0)
-        self.assertEqual(moved, ["top_right"])               # 找不到游戏窗口绝不乱搬
-        self.assertTrue(any(lv == "warn" for lv, _m in logs))
 
     def test_roster_late_arrival_triggers_rerender(self):
         """名册后到（先开脚本、后登录游戏）必须自动重渲染下拉框，否则一直显示「未读取到角色名册」。"""
@@ -573,29 +516,100 @@ class LaunchLoginDiagnosticsTests(unittest.TestCase):
         self.assertFalse(clicked)
         self.assertTrue(any(level == "warn" and "未能切到前台" in msg for level, msg in logs), logs)
 
-    def test_start_button_preserves_native_launcher_size(self):
+    def test_start_button_ignores_stale_launcher_size(self):
         cfg = self._cfg()
+        ctx = self._Ctx(cfg, [])
+        task = LaunchLoginTask()
         cfg["tasks"]["launch_login"]["launcher_size"] = [1372, 1016]
+        win = self._Win(rect=[0, 0, 1800, 1073])
+        win.resize_to = mock.Mock()
+        events = []
 
-        class _Launcher(self._Win):
-            def resize_to(self, width, height):
-                self._rect[2:4] = [width, height]
+        def click(ctx, window, tpl, threshold, action):
+            events.append(action)
+            ctx.should_stop = lambda: True
+            return False
+
+        with mock.patch.object(task, "_existing_game_hwnds", return_value=set()), \
+             mock.patch.object(task, "_wait_new_window", return_value=win), \
+             mock.patch.object(task, "_interruptible_sleep"), \
+             mock.patch.object(task, "_click_template", side_effect=click), \
+             mock.patch("mhxy.tasks.launch_login.launcher.launch", return_value=(True, "")):
+            self.assertEqual(task.run(ctx), "stopped")
+        self.assertEqual(events, ["点击开始游戏"])
+        win.resize_to.assert_not_called()
+
+    def test_stop_during_drag_releases_mouse(self):
+        from mhxy.core import window
+        win = window.GameWindow("测试").bind(mock.Mock(_hWnd=123))
+        session = mock.Mock()
+        with mock.patch("mhxy.core.input_session.current_session", return_value=session), \
+             mock.patch.object(window, "_user32") as desktop, \
+             mock.patch.object(window, "_mouse_button") as button, \
+             mock.patch.object(window.time, "sleep"), \
+             mock.patch.object(win, "activate", return_value=True), \
+             mock.patch.object(win, "rect", return_value=[0, 0, 800, 600]):
+            desktop.GetSystemMetrics.side_effect = [0, 0, 1920, 1080]
+            desktop.GetForegroundWindow.return_value = desktop.GetAncestor.return_value = 123
+            session.stop_event.is_set.side_effect = lambda: button.called
+            self.assertFalse(win._drag_resize(900, 700))
+        self.assertEqual(button.call_args_list, [mock.call(True), mock.call(False)])
+        desktop.SetCursorPos.assert_called_once()
+
+    def test_dry_run_does_not_launch_or_resize(self):
+        cfg = self._cfg()
+        cfg["tasks"]["launch_login"]["dry_run"] = True
+        with (mock.patch.object(launcher, "launch") as launch,
+              mock.patch("mhxy.tasks.launch_login.win_mod.locate_all") as scan):
+            self.assertEqual(LaunchLoginTask().run(self._Ctx(cfg, [])), "completed")
+        launch.assert_not_called()
+        scan.assert_not_called()
+
+    def test_queue_resizes_all_before_corners_even_on_partial_login(self):
+        cfg = self._cfg()
+        cfg["account_launch"]["profiles"] *= 2
+        ctx = self._Ctx(cfg, [])
+        task = LaunchLoginTask()
+        events = []
+        old, new = mock.Mock(), mock.Mock()
+        for i, win in enumerate((old, new)):
+            win._win._hWnd = i + 1
+            win.rect.return_value = [0, 0, 1200, 900]
+            def resize(w, h, i=i, win=win):
+                events.append((i, w, h))
+                win.rect.return_value = [0, 0, w, h]
                 return True
 
-        for action in ("点击开始游戏", "重新点击开始游戏"):
-            with self.subTest(action=action):
-                ctx = self._Ctx(cfg, [])
-                task = LaunchLoginTask()
-                win = _Launcher(rect=[0, 0, 1800, 1073])
+            win.resize_to.side_effect = resize
+            win.move_to_corner.side_effect = lambda c, margin, i=i: events.append((i, c, margin))
 
-                def capture(_ctx, window):
-                    # 固定布局的按钮不会随外框缩小而左移。
-                    self.assertEqual(window.rect()[2:], [1800, 1073])
-                    return self._Scene(hit=(1530, 950, 0.95))
+        def login(*args):
+            events.append("login")
+            args[-1].append(2)
+            return "ok" if len(events) == 1 else "超时"
 
-                with mock.patch.object(task, "_scene", side_effect=capture):
-                    self.assertTrue(task._click_template(ctx, win, object(), 0.85, action))
-                ctx.mouse.click.assert_called_once_with(1530, 950)
+        with mock.patch.object(task, "_interruptible_sleep"), \
+             mock.patch.object(task, "_run_profile", side_effect=login), \
+             mock.patch("mhxy.tasks.launch_login.calib_profiles.active_size", return_value=[900, 700]), \
+             mock.patch("mhxy.tasks.launch_login.win_mod.locate_all", return_value=[old, new]) as scan:
+            self.assertEqual(task.run(ctx), "partial")
+        self.assertTrue(scan.call_args.kwargs["include_minimized"])
+        self.assertEqual(events, ["login", "login", (1, 900, 700), (0, 900, 700),
+                                  (1, "top_left", 0), (0, "top_right", 0)])
+
+    def test_stop_during_resize_skips_remaining_windows_and_corners(self):
+        cfg = self._cfg()
+        task = LaunchLoginTask()
+        ctx = self._Ctx(cfg, [])
+        first, second = mock.Mock(), mock.Mock()
+        first.rect.return_value = [0, 0, 1200, 900]
+        ctx.should_stop = lambda: first.resize_to.called
+        with mock.patch.object(task, "_run_profile", return_value="ok"), \
+             mock.patch("mhxy.tasks.launch_login.calib_profiles.active_size", return_value=[900, 700]), \
+             mock.patch("mhxy.tasks.launch_login.win_mod.locate_all", return_value=[first, second]):
+            self.assertEqual(task.run(ctx), "stopped")
+        second.activate.assert_not_called()
+        first.move_to_corner.assert_not_called()
 
     def test_text_fallback_clicks_button_when_template_stale(self):
         """模板认不出来（官方更新了启动器外观）时，靠 OCR 认「开始游戏」文字把这一步走通。"""
@@ -665,7 +679,7 @@ class LaunchLoginDiagnosticsTests(unittest.TestCase):
         ctx = self._Ctx(cfg, logs)
         win = self._Win(activate=False)
         with mock.patch.object(task, "_official_launcher_window", return_value=win):
-            got = task._wait_new_window(ctx, set(), 5.0, object(), 0.85)
+            got = task._wait_new_window(ctx, 5.0)
         self.assertIs(got, win)
         self.assertTrue(any("已检测到 MyPCLauncher_x64r.exe 启动器" in msg for _lv, msg in logs), logs)
         self.assertTrue(any(level == "warn" and "未能切到前台" in msg for level, msg in logs), logs)
@@ -694,14 +708,43 @@ class LaunchLoginDiagnosticsTests(unittest.TestCase):
              mock.patch("mhxy.tasks.launch_login.win_mod.is_own_window", return_value=False):
             self.assertIsNone(task._official_launcher_window(_Ctx(self._cfg())))
 
-    def test_find_template_window_prefers_window_under_hit(self):
-        task = LaunchLoginTask()
-        left, right = self._Win(rect=(0, 0, 100, 100)), self._Win(rect=(100, 100, 800, 600))
-        scene = self._Scene(hit=(150, 150, 0.9))
-        with mock.patch.object(task, "_desktop_windows", return_value=[left, right]), \
-             mock.patch.object(task, "_scene", return_value=scene):
-            got = task._find_template_window(_Ctx(self._cfg()), object(), 0.85)
-        self.assertIs(got, right)
+    def test_only_new_game_is_resized_before_enter_game(self):
+        for accepted in (True, False):
+            with self.subTest(accepted=accepted):
+                ctx = self._Ctx(self._cfg(), [])
+                task = LaunchLoginTask()
+                launcher_win = self._Win()
+                game = self._Win(rect=[0, 0, 1200, 900])
+                events = []
+
+                def resize(w, h):
+                    events.append((w, h))
+                    if accepted:
+                        game._rect[2:] = [w, h]
+                    return True
+
+                def click(ctx, win, tpl, threshold, action):
+                    events.append(action)
+                    if win is not launcher_win:
+                        self.assertIs(win, game)
+                        self.assertEqual(win.rect()[2:], [952, 771])
+                        ctx.should_stop = lambda: True
+                    return True
+
+                game.resize_to = resize
+                with (mock.patch.object(task, "_existing_game_hwnds", return_value=set()),
+                      mock.patch.object(task, "_wait_new_window", return_value=launcher_win),
+                      mock.patch.object(task, "_resolve_game_window", side_effect=[None, game]),
+                      mock.patch.object(task, "_interruptible_sleep"),
+                      mock.patch.object(task, "_click_template", side_effect=click),
+                      mock.patch.object(task, "_finish_windows"),
+                      mock.patch("mhxy.tasks.launch_login.calib_profiles.active_size", return_value=[952, 771]),
+                      mock.patch.object(launcher, "launch", return_value=(True, ""))):
+                    self.assertEqual(task.run(ctx), "stopped" if accepted else "failed")
+                expected = ["点击开始游戏", (952, 771)]
+                if accepted:
+                    expected.append("点击进入游戏")
+                self.assertEqual(events, expected)
 
     def test_scene_masks_only_own_windows_above_the_target(self):
         """挖洞只能挖确实压在启动器上面的自家窗口：按矩形一刀切会把启动器自己的像素涂黑，

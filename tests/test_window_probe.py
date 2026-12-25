@@ -97,6 +97,11 @@ class WindowProbeTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(probe.parse_process_names(value))
 
+    def test_launcher_never_counts_as_game_even_without_process_filter(self):
+        for names in (None, {"mypclauncher_x64r.exe"}):
+            self.assertFalse(probe.is_game_window(
+                _Window(exe="MyPCLauncher_x64r.exe"), "梦幻西游", names, allow_minimized=True))
+
     def test_is_game_window_preserves_legacy_rules(self):
         names = frozenset({"mytabctrl_x64r.exe"})
         valid = _Window()

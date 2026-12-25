@@ -197,7 +197,9 @@ def is_game_window(win, title_substr, process_names, allow_minimized=False):
         hwnd = _window_hwnd(win)
     except Exception:
         return False
-    if process_names and _window_exe(win, hwnd) not in process_names:
+    # 启动器可能与游戏同名，即使关闭进程白名单也不能参与游戏缩放和排列。
+    exe = _window_exe(win, hwnd)
+    if exe == _LAUNCHER_PROCESS or (process_names and exe not in process_names):
         return False
     return True
 

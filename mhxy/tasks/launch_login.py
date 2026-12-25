@@ -9,7 +9,7 @@ import ctypes
 import random
 import time
 
-from ..core import accounts
+from ..core import accounts, calib_profiles
 from ..core import launcher
 from ..core import vision
 from ..core import window as win_mod
@@ -108,28 +108,22 @@ class LaunchLoginTask(Task):
             "wait_min": wait_min,
             "wait_max": max(wait_min, float(loop.get("switch_wait_max_sec", 3.0))),
         }
-        # 用户拍板：每完成一个窗口就把它摆到屏幕四角，顺序 左上→右上→右下→左下（多于 4 个循环）。
-        place_corner = bool(tc.get("place_corner", True))
-        corners = [str(c) for c in (loop.get("corner_order") or win_mod.CORNER_ORDER)]
-        corner_margin = int(loop.get("corner_margin_px", 0))
         corner_settle = max(0.0, float(loop.get("corner_settle_sec", 2.0)))
 
         ctx.log("启动登录：%d 个档案，%s。" % (len(profiles), "演练模式" if dry_run else "实战模式"))
-        placed = 0
+        login_order = []
         succeeded = 0
         stopped = False
         for index, profile in enumerate(profiles, 1):
             if ctx.should_stop():
                 break
             label = profile.get("label") or profile.get("expected_role_name") or ("档案 %d" % index)
-            corner = self._corner_for(placed, corners) if place_corner else None
             ctx.log("[%s] 开始处理（%d/%d）。" % (label, index, len(profiles)))
             result = self._run_profile(ctx, profile, templates, threshold, timeout,
                                        launcher_timeout, recheck_cfg, switch_cfg, dry_run,
-                                       corner, corner_margin, corner_settle)
+                                       corner_settle, login_order)
             if result == "ok":
                 succeeded += 1
-                placed += 1
                 ctx.log("[%s] 登录流程完成。" % label, level="hit")
             elif result == "stopped":
                 stopped = True
@@ -139,6 +133,10 @@ class LaunchLoginTask(Task):
         if stopped or ctx.should_stop():
             ctx.log("启动登录已停止；不会关闭已打开的游戏窗口。", level="warn")
             return "stopped"
+        if profiles and not dry_run:
+            self._finish_windows(ctx, tc, login_order)
+            if ctx.should_stop():
+                return "stopped"
         ctx.log("启动登录队列结束。")
         if dry_run or succeeded == len(profiles):
             return "completed"
@@ -148,12 +146,11 @@ class LaunchLoginTask(Task):
 
     @staticmethod
     def _corner_for(placed, corners):
-        """第 placed 个成功启动的窗口该去哪个角（顺序循环）。"""
+        """整批游戏窗口按排列顺序循环分配四角。"""
         return corners[placed % len(corners)] if corners else None
 
     def _run_profile(self, ctx, profile, templates, threshold, timeout, launcher_timeout,
-                     recheck_cfg, switch_cfg, dry_run, corner=None, corner_margin=0,
-                     corner_settle=2.0):
+                     recheck_cfg, switch_cfg, dry_run, corner_settle=2.0, login_order=None):
         label = profile.get("label") or profile.get("expected_role_name") or "档案"
         if dry_run:
             return "演练模式不启动程序"
@@ -164,19 +161,22 @@ class LaunchLoginTask(Task):
         self._miss_since, self._miss_logged = {}, {}
         self._ocr_first, self._ocr_last = {}, {}
 
-        # 启动器可能是独立标题/进程，不能沿用游戏窗口白名单。记录全桌面 HWND 基线后，
-        # 仅接受本次启动新出现且命中“开始游戏”模板的窗口。
-        before = self._desktop_hwnds(ctx)
+        before = self._existing_game_hwnds(ctx)
         launch_cfg = ctx.cfg.get("account_launch") or {}
         ok, detail = launcher.launch(launch_cfg.get("launcher_path"), launch_cfg.get("launcher_args") or [])
         if not ok:
             return detail
         ctx.log("[%s] 已请求启动器；若出现 UAC/SmartScreen，请手动确认。" % label)
-        win = self._wait_new_window(ctx, before, launcher_timeout, templates.get("start_game"), threshold)
+        win = self._wait_new_window(ctx, launcher_timeout)
         if win is None:
             self._dump_debug(ctx, "launcher")
             return "等待 MyPCLauncher_x64r.exe 启动器窗口超时"
 
+        launcher_win = win
+        game_size = calib_profiles.active_size(ctx.cfg)
+        prepared_hwnd = None
+        if not game_size:
+            ctx.log("未记录游戏窗口基准尺寸，将按游戏原尺寸识别。", level="warn")
         state = "WAIT_START"
         state_at = time.time()
         last_role_ocr_at = 0.0
@@ -190,25 +190,23 @@ class LaunchLoginTask(Task):
         wait_min = switch_cfg["wait_min"]
         wait_max = switch_cfg["wait_max"]
         while not ctx.should_stop():
-            # 启动器点击后会新建游戏外壳。接管本次新增的游戏窗口后，后续识别必须只在
-            # 该窗口内进行，不能再扫整张桌面而误命中已登录的其它号。
+            waiting_for_game = False
             if state != "WAIT_START":
                 game_win = self._resolve_game_window(ctx, before)
-                if game_win is not None:
-                    win = game_win
-            if win.rect() is None:
-                # 点击“开始游戏”后，启动器可能销毁原 HWND 并新建游戏外壳；按下一状态
-                # 的模板接管新窗口，而不是把正常窗口转换误报为登录窗口关闭。
-                replacement = self._find_template_window(
-                    ctx, self._template_for_state(state, templates), threshold)
-                if replacement is not None:
-                    win = replacement
-                elif time.time() - state_at > timeout:
-                    self._dump_debug(ctx, state)
-                    return "%s 超时（登录窗口已转换但未识别到下一界面）" % state
+                if game_win is None:
+                    # 等外壳创建期间只允许回查启动器，不能在桌面或旧号上搜索后续按钮。
+                    waiting_for_game = True
                 else:
-                    self._interruptible_sleep(ctx, 0.35)
-                    continue
+                    win = game_win
+                    # 每轮扫描会重新包装同一窗口。只在首次接管或外壳更换时调整尺寸。
+                    hwnd = self._window_hwnd(win)
+                    if game_size and hwnd != prepared_hwnd:
+                        if not self._prepare_game_window(ctx, win, game_size):
+                            return "stopped" if ctx.should_stop() else "无法恢复游戏窗口尺寸 %d×%d" % tuple(game_size)
+                        prepared_hwnd = hwnd
+                        # 等待游戏外壳和重绘的时间不占用按钮识别、回查的计时。
+                        state_at = time.time()
+                        next_recheck_at = state_at + recheck_after
             if state != recheck_state:          # 刚切到新状态 → 重新安排第一次回查
                 recheck_state = state
                 next_recheck_at = time.time() + recheck_after
@@ -217,19 +215,25 @@ class LaunchLoginTask(Task):
                 # 用户拍板：点“切换”要慢——进入已登录首页后先等 2~3 秒让界面稳定，再点。
                 self._interruptible_sleep(ctx, 0.2)
                 continue
-            if state == "WAIT_ROLE":
+            if waiting_for_game:
+                if elapsed > timeout:
+                    return "等待本次启动的游戏窗口超时"
+            elif state == "WAIT_ROLE":
                 # 角色选择页有清晰文本，直接 OCR 名册中的目标角色，不再维护脆弱的角色名截图模板。
                 now = time.time()
                 if now - last_role_ocr_at >= 1.0:
                     last_role_ocr_at = now
                     if self._click_roster_role(ctx, win, profile):
                         # 选中角色后，只有在该次新游戏窗口的顶部标签通过核验，才写入窗口身份绑定。
-                        game_win = self._place_after_login(ctx, win, before, corner, corner_settle, corner_margin)
+                        self._interruptible_sleep(ctx, corner_settle)
+                        game_win = self._resolve_game_window(ctx, before)
+                        if game_win and login_order is not None:
+                            login_order.append(self._window_hwnd(game_win))
                         self._verify_game_identity(ctx, game_win, profile)
                         return "ok"
             else:
-                key, next_state, action = self._CLICK_STATES[state]
-                if self._click_template(ctx, win, templates.get(key), threshold, action):
+                _, next_state, action = self._CLICK_STATES[state]
+                if self._click_template(ctx, win, self._template_for_state(state, templates), threshold, action):
                     if next_state == "WAIT_SWITCH":
                         delay = random.uniform(wait_min, wait_max)
                         switch_ready_at = time.time() + delay
@@ -239,6 +243,11 @@ class LaunchLoginTask(Task):
                     continue
             # 通用规则（用户拍板）：本步没识别出来，就反复回查并重点上一步，而不是只补点一次。
             previous = self._previous_template_for_state(state, templates)
+            if waiting_for_game:
+                if state != "WAIT_ENTER" or win is not launcher_win or not launcher_win.rect():
+                    previous = None
+            elif state == "WAIT_ENTER":
+                previous = None  # 已接管游戏，不再回查启动器。
             if previous is not None and time.time() >= next_recheck_at:
                 count = recheck_counts.get(state, 0)
                 if count < recheck_max:
@@ -256,24 +265,124 @@ class LaunchLoginTask(Task):
             self._interruptible_sleep(ctx, 0.35)
         return "stopped"
 
-    def _place_after_login(self, ctx, win, before, corner, settle_sec, margin):
-        """等待并定位本次新游戏窗口，按需归位后返回该窗口。"""
-        self._interruptible_sleep(ctx, settle_sec)   # 等游戏窗口建好/外壳切换稳定再归位
-        target = self._resolve_game_window(ctx, before)
-        if target is None:
-            if corner:
-                label = self._CORNER_LABELS.get(corner, corner)
-                ctx.log("窗口归位到%s失败：没找到本号新出现的游戏窗口。" % label, level="warn")
-            return None
-        if not corner:
-            return target
-        label = self._CORNER_LABELS.get(corner, corner)
-        rect = target.move_to_corner(corner, margin=margin)
-        if rect is None:
-            ctx.log("窗口归位到%s失败（窗口可能已最小化或被外壳约束）。" % label, level="warn")
+    @staticmethod
+    def _size_matches(rect, size):
+        return bool(rect and abs(rect[2] - size[0]) <= 4 and abs(rect[3] - size[1]) <= 4)
+
+    def _prepare_game_window(self, ctx, win, size):
+        """先等新外壳完成初始布局，再按游戏尺寸组调整并复核。"""
+        try:
+            if ctx.should_stop() or not win.activate():
+                return False
+            # 连续 1.2 秒宽高不变才动手。期间发生布局变化则重新计数，最多等 5 秒。
+            rect = win.rect()
+            stable = 0
+            for _ in range(25):
+                self._interruptible_sleep(ctx, 0.2)
+                if ctx.should_stop():
+                    return False
+                current = win.rect()
+                if not current:
+                    return False
+                stable = stable + 1 if rect and current[2:4] == rect[2:4] else 0
+                rect = current
+                if stable >= 6:
+                    break
+            else:
+                ctx.log("游戏窗口尺寸持续变化，跳过本次调整。", level="warn")
+                return False
+            if self._size_matches(rect, size):
+                return True
+            if self._restore_game_size(ctx, win, size):
+                ctx.log("游戏窗口已恢复至 %d×%d。" % tuple(size))
+                return True
+        except Exception as exc:
+            ctx.log("游戏窗口尺寸调整失败：%s" % exc, level="warn")
+        return False
+
+    def _restore_game_size(self, ctx, win, size):
+        """同一已激活窗口上等重绘、读回、必要时重试。缩放返回值不能代替实际尺寸。"""
+        deadline = time.monotonic() + 12
+        stalled = 0
+        for attempt in range(1, 7):
+            if ctx.should_stop() or time.monotonic() >= deadline:
+                return False
+            before = win.rect()
+            if not before:
+                return False
+            if self._size_matches(before, size):
+                return True
+            win.resize_to(*size)
+            # 松手后客户端可能仍在处理布局。持续变化时先等待，避免连续起拖。
+            previous = None
+            stable = 0
+            while True:
+                if ctx.should_stop() or time.monotonic() >= deadline:
+                    return False
+                self._interruptible_sleep(ctx, 0.1)
+                if ctx.should_stop():
+                    return False
+                rect = win.rect()
+                if not rect:
+                    return False
+                stable = stable + 1 if previous == rect[2:4] else 0
+                previous = rect[2:4]
+                if stable >= 3 and self._size_matches(rect, size):
+                    return True
+                if stable >= 6:
+                    break
+            old_error = abs(before[2] - size[0]) + abs(before[3] - size[1])
+            error = abs(rect[2] - size[0]) + abs(rect[3] - size[1])
+            stalled = 0 if error < old_error else stalled + 1
+            ctx.log("第 %d 次调整后游戏窗口为 %d×%d，目标 %d×%d。" %
+                    (attempt, rect[2], rect[3], *size), level="warn")
+            if stalled >= 3 or not win_mod.foreground_evidence(win):
+                return False
+        return False
+
+    def _finish_windows(self, ctx, tc, login_order):
+        """队列结束只取一次全体游戏窗口，先完成整批尺寸调整，再按登录顺序排列。"""
+        wins = list(win_mod.locate_all(ctx.cfg.get("window_title", "梦幻西游"),
+                                       ctx.cfg.get("window_offset", [0, 0]), include_minimized=True))
+        if not wins:
+            return
+        order = {hwnd: i for i, hwnd in enumerate(login_order)}
+        wins.sort(key=lambda win: order.get(self._window_hwnd(win), len(login_order)))
+        size = calib_profiles.active_size(ctx.cfg)
+        if size:
+            restored = 0
+            for index, win in enumerate(wins, 1):
+                if ctx.should_stop():
+                    return
+                try:
+                    if self._size_matches(win.rect(), size):
+                        restored += 1
+                    elif win.activate() and self._restore_game_size(ctx, win, size):
+                        restored += 1
+                    elif not ctx.should_stop():
+                        rect = win.rect()
+                        actual = "%d×%d" % tuple(rect[2:4]) if rect else "无法读取"
+                        ctx.log("第 %d 个游戏窗口未恢复，实际尺寸：%s。" % (index, actual), level="warn")
+                except Exception as exc:
+                    ctx.log("游戏窗口尺寸恢复失败：%s" % exc, level="warn")
+            ctx.log("游戏窗口恢复至 %d×%d：%d/%d。" % (*size, restored, len(wins)),
+                    level="info" if restored == len(wins) else "warn")
         else:
-            ctx.log("窗口已归位到%s：%s。" % (label, rect), level="hit")
-        return target
+            ctx.log("未记录游戏窗口基准尺寸，跳过尺寸恢复。", level="warn")
+        if not tc.get("place_corner", True):
+            return
+        loop = tc.get("loop") or {}
+        corners = loop.get("corner_order") or win_mod.CORNER_ORDER
+        margin = int(loop.get("corner_margin_px", 0))
+        for index, win in enumerate(wins):
+            if ctx.should_stop():
+                return
+            corner = self._corner_for(index, corners)
+            try:
+                if win.move_to_corner(corner, margin=margin) is None:
+                    ctx.log("游戏窗口归位到%s失败。" % self._CORNER_LABELS.get(corner, corner), level="warn")
+            except Exception as exc:
+                ctx.log("游戏窗口归位失败：%s" % exc, level="warn")
 
     def _verify_game_identity(self, ctx, game_win, profile):
         """一键登录后的唯一身份刷新入口：前台 OCR 核验顶部标签并写运行期绑定。"""
@@ -310,34 +419,6 @@ class LaunchLoginTask(Task):
                  if self._window_hwnd(w) and self._window_hwnd(w) not in before]
         return fresh[-1] if fresh else None
 
-    def _desktop_windows(self, ctx):
-        """枚举可见的大型顶层窗口，不按游戏标题/进程过滤。
-
-        官方启动器可能与最终游戏窗口使用不同 exe 或标题；但候选仍必须是本次启动后出现的
-        新 HWND，且之后还要命中对应模板才会被点击，因此不会把普通窗口当游戏操作。
-        ⚠ 必须排掉脚本自己的窗口：悬浮日志窗置顶且日志文字里就含「开始游戏」等字样，会被
-        模板匹配命中，从而把脚本自己的窗口当成游戏窗口（实测踩过）。
-        """
-
-        out = []
-        title = ctx.cfg.get("window_title", "梦幻西游")
-        offset = ctx.cfg.get("window_offset", [0, 0])
-        try:
-            raw = win_mod.gw.getAllWindows()
-        except Exception:
-            return out
-        for desktop_win in raw:
-            try:
-                if desktop_win.isMinimized or desktop_win.width <= 200 or desktop_win.height <= 160:
-                    continue
-                hwnd = int(desktop_win._hWnd)
-                if not hwnd or win_mod.is_own_window(hwnd):
-                    continue
-                out.append(win_mod.GameWindow(title, offset).bind(desktop_win))
-            except Exception:
-                continue
-        return out
-
     @staticmethod
     def _window_hwnd(win):
         try:
@@ -345,8 +426,11 @@ class LaunchLoginTask(Task):
         except Exception:
             return 0
 
-    def _desktop_hwnds(self, ctx):
-        return {self._window_hwnd(win) for win in self._desktop_windows(ctx) if self._window_hwnd(win)}
+    def _existing_game_hwnds(self, ctx):
+        """记录已有游戏窗口，包括稍后可能被还原的最小化窗口。"""
+        wins = win_mod.locate_all(ctx.cfg.get("window_title", "梦幻西游"),
+                                  ctx.cfg.get("window_offset", [0, 0]), include_minimized=True)
+        return {self._window_hwnd(win) for win in wins}
 
     def _official_launcher_window(self, ctx):
         """按官方启动器进程定位窗口，支持已存在或最小化的单例启动器。
@@ -382,60 +466,16 @@ class LaunchLoginTask(Task):
         candidates.sort(key=lambda item: (item[0], item[1]))
         return win_mod.GameWindow(title, offset).bind(candidates[0][2])
 
-    def _find_template_window(self, ctx, tpl, threshold, allowed_hwnds=None):
-        """在桌面窗口里找「命中该模板」的那个窗口，返回窗口对象；找不到返回 None。
-
-        命中点用 to_screen() 换回屏幕坐标后再与窗口矩形比对，故返回的是【真正压着这个按钮】的窗口
-        （非游戏窗口的场景是整屏，命中落在别的窗口上时不会被误当成目标）。
-        """
-        if tpl is None:
-            return None
-        fallback = None
-        for win in self._desktop_windows(ctx):
-            hwnd = self._window_hwnd(win)
-            if allowed_hwnds is not None and hwnd not in allowed_hwnds:
-                continue
-            scene = self._scene(ctx, win)
-            hit = scene.match(tpl, threshold) if scene is not None else None
-            if hit is None:
-                continue
-            xy = scene.to_screen(hit[0], hit[1])
-            rect = win.rect()
-            if rect and rect[0] <= xy[0] <= rect[0] + rect[2] and rect[1] <= xy[1] <= rect[1] + rect[3]:
-                return win
-            if fallback is None:
-                fallback = win
-        return fallback
-
-    def _wait_new_window(self, ctx, before, timeout, start_tpl, threshold):
+    def _wait_new_window(self, ctx, timeout):
+        # 不用按钮模板猜测待缩放窗口，避免在确认启动器身份、尺寸前匹配或调整其它程序。
         started = time.time()
-        deadline = started + timeout
         warned = False
-        activate_warned = False
-        while not ctx.should_stop() and time.time() < deadline:
-            # 官方启动器是单例：可能复用已有 HWND，也可能最小化后被 ShellExecute 唤起。
-            # 所以先按 MyPCLauncher_x64r.exe 精确找窗口，不能只接受“新 HWND + 模板命中”。
+        while not ctx.should_stop() and time.time() - started < timeout:
             win = self._official_launcher_window(ctx)
             if win is not None:
-                # ⚠ 这里【不再】用 activate() 当准入门槛：切前台失败时若直接丢弃这个窗口，整条流程
-                # 会一声不响地空转到超时（日志里连「开始游戏」这一步都不会出现）。改成记一次告警后
-                # 照常返回，由点击步骤继续重试切前台并明确报错。
-                if not win.activate() and not activate_warned:
-                    ctx.log("已找到启动器窗口，但未能切到前台；点击前会继续重试。", level="warn")
-                    activate_warned = True
+                if not win.activate():
+                    ctx.log("已找到启动器窗口，但未能切到前台；后续会继续重试。", level="warn")
                 ctx.log("已检测到 MyPCLauncher_x64r.exe 启动器。")
-                return win
-            # 兼容未来外壳进程变化：优先「本次新增且命中开始游戏模板」的窗口；启动器本来就已经开着
-            # （单例复用不会有新 HWND）时，再放宽到全部桌面窗口。
-            new_hwnds = self._desktop_hwnds(ctx) - before
-            win = (self._find_template_window(ctx, start_tpl, threshold, new_hwnds)
-                   or self._find_template_window(ctx, start_tpl, threshold, None))
-            if win is not None:
-                if not win.activate() and not activate_warned:
-                    ctx.log("已通过开始游戏模板找到启动窗口，但未能切到前台；点击前会继续重试。",
-                            level="warn")
-                    activate_warned = True
-                ctx.log("已通过开始游戏模板检测到启动器。")
                 return win
             if not warned and time.time() - started >= 8:
                 ctx.log("仍未检测到 MyPCLauncher_x64r.exe 启动器窗口。", level="warn")
@@ -511,7 +551,7 @@ class LaunchLoginTask(Task):
         另外识别失败到一定时长后会启用【文字兜底】（见 _click_by_text）——启动器是远端 WebView2
         页面，按钮外观会随官方更新变，模板一旦失效就再没有第二条通道。
         """
-        # 启动器内容不会随外框等比缩放，强制套用标定尺寸会裁掉右下角的开始按钮。
+        # 启动器始终保持原尺寸，首次和回查都按原始像素匹配。
         scene = self._scene(ctx, win)
         result = scene.match(tpl, threshold) if scene is not None else None
         if result is None:

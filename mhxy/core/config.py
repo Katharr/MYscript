@@ -191,7 +191,7 @@ DEFAULT_CONFIG = {
         # ---- 一键启动登录（启动器唯一：账号按队列严格串行，完成窗口角色核验后才启动下一个）----
         "launch_login": {
             "dry_run": True,             # 演练只识别当前已开窗口，不启动程序、不点击
-            "place_corner": True,        # true=每登录好一个号就把它摆到屏幕角落（见 corner_order）
+            "place_corner": True,        # true=整批游戏窗口恢复尺寸后再摆到屏幕角落（见 corner_order）
             "launcher_size": None,       # 「开始游戏」模板标定时的启动器窗口尺寸 [w,h]
             "loop": {
                 "match_threshold": 0.85,
@@ -205,7 +205,7 @@ DEFAULT_CONFIG = {
                 # 窗口归位（用户拍板顺序：左上→右上→右下→左下；多于 4 个号时循环）
                 "corner_order": ["top_left", "top_right", "bottom_right", "bottom_left"],
                 "corner_margin_px": 0,           # 距屏幕边缘留白
-                "corner_settle_sec": 2.0,        # 点完角色后等多久再归位（等窗口稳定）
+                "corner_settle_sec": 2.0,        # 点完角色后等多久再核验身份（等窗口稳定）
                 # 按钮的「文字兜底」：模板连续认不出来多久后改用 OCR 认按钮文字，之后每隔多久试一次。
                 # 启动器是远端网页（官方随时可能换外观），光靠模板会一夜失效，故留这条通道。
                 "ocr_fallback_after_sec": 6.0,
