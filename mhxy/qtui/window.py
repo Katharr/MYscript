@@ -325,6 +325,7 @@ class MainWindow(QMainWindow):
 
             page = SettingsPage(self.stack)
             page.config_changed.connect(self._settings_changed)
+            page.set_interaction_locked(self._selection_locked())
             return page
         if key == "about":
             from .about_page import AboutPage
@@ -458,7 +459,7 @@ class MainWindow(QMainWindow):
     def _config_changed(self, cfg):
         self.selection.write(cfg)
         self.cfg = cfg
-        self.role_page.cfg = copy.deepcopy(cfg)
+        self.role_page.sync_config(copy.deepcopy(cfg))
         calibration = self.pages.get("calibration")
         if calibration is not None:
             calibration.cfg = copy.deepcopy(cfg)
@@ -473,6 +474,8 @@ class MainWindow(QMainWindow):
                 page.cfg = copy.deepcopy(cfg)
                 if hasattr(page, "update_windows"):
                     page.update_windows(self.window_states)
+                if hasattr(page, "refresh"):
+                    page.refresh()
 
     def _calibration_running(self):
         return (bool(self._window_action) or self._launching or self._runner_running()
@@ -822,6 +825,9 @@ class MainWindow(QMainWindow):
         self.role_page.size_panel.set_context(self.cfg, self.window_states, self.selection.selected,
                                               locked=locked, error=error)
         self.role_page.set_interaction_locked(locked)
+        settings = self.pages.get("settings")
+        if settings is not None:
+            settings.set_interaction_locked(locked)
         for page in self._task_pages():
             T.set_tone(page.mode_label, "warning" if page.mode_label.text() == "实战" else "")
             if not page._start_pending and not page._runtime_running():

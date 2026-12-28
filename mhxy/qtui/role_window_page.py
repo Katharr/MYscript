@@ -136,6 +136,13 @@ class RoleWindowPage(QWidget):
         self.cfg = cfg
         self.config_changed.emit(cfg)
 
+    def sync_config(self, cfg):
+        self.cfg = cfg
+        self.live.blockSignals(True)
+        self.live.setChecked(not cfg_mod.task_config(cfg, "launch_login").get("dry_run", True))
+        self.live.blockSignals(False)
+        self.render_profiles()
+
     def _remember_launch_expanded(self, expanded):
         self._launch_expanded = expanded
 

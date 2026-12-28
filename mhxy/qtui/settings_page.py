@@ -1,19 +1,66 @@
 """Qt 设置页；只编辑已有字段，校验通过后合并最新配置并保存。"""
 
 import math
+import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 from .widgets import ComboBox as QComboBox, FormLayout as QFormLayout, number_with_unit, set_field_width
 
 from ..core import config as cfg_mod
+from ..core import config_bundle as bundle_mod
 from .shortcuts import (
     DEFAULT_FAILSAFE, DEFAULT_STOP_HOTKEY, FAILSAFE_CORNERS, HOTKEY_NAMES,
     _compose_stop_hotkey, _split_stop_hotkey,
 )
 from . import theme as T
+
+
+class ExportSectionsDialog(QDialog):
+    """导出配置包前选择分组；默认全选，至少保留 1 项。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("选择导出内容")
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(*([T.SPACE_LG] * 4))
+        layout.setSpacing(T.SPACE_SM)
+
+        hint = QLabel("勾选要打包的配置分组（本机路径、窗口句柄、点击偏移与历史统计永不导出）：", self)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.checkboxes: dict[str, QCheckBox] = {}
+        for key in bundle_mod.ALL_SECTIONS:
+            meta = bundle_mod.SECTION_META[key]
+            box = QCheckBox(meta["title"], self)
+            box.setChecked(True)
+            box.toggled.connect(self._update_buttons)
+            layout.addWidget(box)
+            desc = QLabel(meta["description"], self)
+            desc.setProperty("role", "muted")
+            desc.setWordWrap(True)
+            desc.setContentsMargins(24, 0, 0, 6)
+            layout.addWidget(desc)
+            self.checkboxes[key] = box
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, self)
+        self.export_button = buttons.addButton("选择保存位置…", QDialogButtonBox.ButtonRole.AcceptRole)
+        T.set_role(self.export_button, "primary")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._update_buttons()
+
+    def selected_sections(self) -> tuple[str, ...]:
+        return tuple(key for key in bundle_mod.ALL_SECTIONS if self.checkboxes[key].isChecked())
+
+    def _update_buttons(self):
+        self.export_button.setEnabled(bool(self.selected_sections()))
 
 
 class SettingsPage(QWidget):
@@ -99,6 +146,27 @@ class SettingsPage(QWidget):
             edit.setToolTip(f"{lo}～{hi}")
             self.speed_fields[key] = edit
             form.addRow(label.partition("(")[0], number_with_unit(edit, self.SPEED_UNITS.get(key, "")))
+        self._section(form, "配置迁移", content)
+        self._interaction_locked = False
+        migration_box = QWidget(content)
+        migration_layout = QVBoxLayout(migration_box)
+        migration_layout.setContentsMargins(0, 0, 0, 0)
+        migration_layout.setSpacing(6)
+        migration_buttons = QHBoxLayout()
+        migration_buttons.setContentsMargins(0, 0, 0, 0)
+        self.export_button = QPushButton("导出配置", migration_box)
+        self.import_button = QPushButton("导入配置", migration_box)
+        self.export_button.clicked.connect(self.export_config)
+        self.import_button.clicked.connect(self.import_config)
+        migration_buttons.addWidget(self.export_button)
+        migration_buttons.addWidget(self.import_button)
+        migration_buttons.addStretch()
+        migration_layout.addLayout(migration_buttons)
+        migration_hint = QLabel("导出单文件配置包，换机后导入即用；导入前会自动备份当前配置。", migration_box)
+        migration_hint.setProperty("role", "muted")
+        migration_hint.setWordWrap(True)
+        migration_layout.addWidget(migration_hint)
+        form.addRow("配置包", migration_box)
         scroll.setWidget(content)
         scroll.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         layout.addWidget(scroll, 1)
@@ -185,6 +253,116 @@ class SettingsPage(QWidget):
             return False
         self.config_changed.emit(cfg)
         self.status.setText("设置已保存")
+        return True
+
+    def set_interaction_locked(self, locked: bool):
+        self._interaction_locked = bool(locked)
+        self.import_button.setEnabled(not self._interaction_locked)
+        self.import_button.setToolTip(
+            "任务或窗口操作进行中，请先停止后再导入配置" if self._interaction_locked else ""
+        )
+
+    @staticmethod
+    def _section_titles(sections):
+        return "、".join(bundle_mod.SECTION_META[s]["title"] for s in sections)
+
+    def export_config(self) -> bool:
+        dialog = ExportSectionsDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        sections = dialog.selected_sections()
+        if not sections:
+            return False
+        default_name = f"mhxy-config-{time.strftime('%Y%m%d-%H%M')}.zip"
+        dest, _ = QFileDialog.getSaveFileName(self, "导出配置包", default_name, "配置包 (*.zip)")
+        if not dest:
+            return False
+        try:
+            result = bundle_mod.export_bundle(dest, sections)
+        except bundle_mod.BundleError as exc:
+            self.status.setText(f"导出失败：{exc}")
+            QMessageBox.warning(self, "导出配置失败", str(exc))
+            return False
+        detail = [
+            f"已导出配置包：{result.path.name}",
+            f"包含分组：{self._section_titles(result.sections)}",
+            f"游戏窗口尺寸组：{result.profile_count} 组",
+            f"模板图片：{result.template_count} 张",
+        ]
+        if result.missing_templates:
+            detail.append("")
+            detail.append(f"以下 {len(result.missing_templates)} 张模板在磁盘上已缺失，已跳过：")
+            detail.extend(result.missing_templates[:12])
+            if len(result.missing_templates) > 12:
+                detail.append(f"……等共 {len(result.missing_templates)} 张")
+        self.status.setText(
+            f"已导出配置包（{result.template_count} 张模板"
+            + (f"，缺 {len(result.missing_templates)} 张" if result.missing_templates else "")
+            + "）"
+        )
+        QMessageBox.information(self, "导出完成", "\n".join(detail))
+        return True
+
+    def import_config(self) -> bool:
+        if self._interaction_locked:
+            self.status.setText("任务或窗口操作进行中，请先停止后再导入配置。")
+            return False
+        src, _ = QFileDialog.getOpenFileName(self, "选择配置包", "", "配置包 (*.zip)")
+        if not src:
+            return False
+        try:
+            summary = bundle_mod.inspect_bundle(src)
+        except bundle_mod.BundleError as exc:
+            self.status.setText(f"无法导入：{exc}")
+            QMessageBox.warning(self, "配置包校验失败", str(exc))
+            return False
+
+        lines = [
+            f"导出时间：{summary.exported_at or '未知'}",
+            f"包含分组：{self._section_titles(summary.sections)}",
+        ]
+        if bundle_mod.SECTION_TASKS_CALIB in summary.sections:
+            sizes = "、".join(summary.profile_sizes) if summary.profile_sizes else "无"
+            active = f"（当前激活：{summary.active_size}）" if summary.active_size else ""
+            lines.append(f"游戏窗口尺寸组：{sizes}{active}")
+        lines.append(f"模板图片：{summary.template_count} 张")
+        if bundle_mod.SECTION_PERSONAL in summary.sections:
+            lines.append(f"一键登录角色：{summary.account_profile_count} 个")
+        lines.append("")
+        lines.append("将只覆盖配置包内包含的分组，未包含分组与本机路径/选窗状态保持原样。")
+        lines.append("导入前会自动将当前配置与模板备份至 config_backups/。")
+        if summary.live_tasks:
+            lines.append(f"提醒：以下任务将保留为实战状态：{'、'.join(summary.live_tasks)}。")
+        reply = QMessageBox.question(
+            self,
+            "确认导入配置包",
+            "\n".join(lines),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return False
+
+        try:
+            result = bundle_mod.import_bundle(src)
+        except bundle_mod.BundleError as exc:
+            self.status.setText(f"导入失败：{exc}")
+            QMessageBox.warning(self, "导入配置失败", str(exc))
+            return False
+
+        cfg = cfg_mod.load_config()
+        self.config_changed.emit(cfg)
+        self.refresh()
+        done_lines = [
+            "配置包已导入并生效。",
+            f"已自动备份当前配置：config_backups/{result.backup_path.name}",
+        ]
+        if result.active_size:
+            done_lines.append(f"当前激活游戏窗口尺寸组：{result.active_size}（未自动调整已打开的游戏窗口尺寸，请按需在「角色与窗口」恢复尺寸）。")
+        if result.live_tasks:
+            done_lines.append(f"已保留实战状态的任务：{'、'.join(result.live_tasks)}。")
+        self.status.setText(f"已导入配置包（备份：{result.backup_path.name}）")
+        QMessageBox.information(self, "导入完成", "\n".join(done_lines))
         return True
 
     def showEvent(self, event):
