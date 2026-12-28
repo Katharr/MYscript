@@ -42,9 +42,9 @@ class ExportSectionsDialog(QDialog):
             box.toggled.connect(self._update_buttons)
             layout.addWidget(box)
             desc = QLabel(meta["description"], self)
-            desc.setProperty("role", "muted")
+            T.set_role(desc, "muted")
             desc.setWordWrap(True)
-            desc.setContentsMargins(24, 0, 0, 6)
+            desc.setContentsMargins(24, 0, 0, T.SPACE_SM)
             layout.addWidget(desc)
             self.checkboxes[key] = box
 
@@ -65,6 +65,7 @@ class ExportSectionsDialog(QDialog):
 
 class SettingsPage(QWidget):
     config_changed = Signal(object)
+    bundle_imported = Signal(object)
 
     # 范围与原设置页的滑块一致，不导入旧 Tk 页面。
     SPEED_FIELDS = (
@@ -91,6 +92,7 @@ class SettingsPage(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._interaction_locked = False
         T.set_role(self, "page")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*([T.SPACE_LG] * 4))
@@ -147,11 +149,10 @@ class SettingsPage(QWidget):
             self.speed_fields[key] = edit
             form.addRow(label.partition("(")[0], number_with_unit(edit, self.SPEED_UNITS.get(key, "")))
         self._section(form, "配置迁移", content)
-        self._interaction_locked = False
         migration_box = QWidget(content)
         migration_layout = QVBoxLayout(migration_box)
         migration_layout.setContentsMargins(0, 0, 0, 0)
-        migration_layout.setSpacing(6)
+        migration_layout.setSpacing(T.SPACE_SM)
         migration_buttons = QHBoxLayout()
         migration_buttons.setContentsMargins(0, 0, 0, 0)
         self.export_button = QPushButton("导出配置", migration_box)
@@ -162,8 +163,8 @@ class SettingsPage(QWidget):
         migration_buttons.addWidget(self.import_button)
         migration_buttons.addStretch()
         migration_layout.addLayout(migration_buttons)
-        migration_hint = QLabel("导出单文件配置包，换机后导入即用；导入前会自动备份当前配置。", migration_box)
-        migration_hint.setProperty("role", "muted")
+        migration_hint = QLabel("导入前会自动备份当前配置。", migration_box)
+        T.set_role(migration_hint, "muted")
         migration_hint.setWordWrap(True)
         migration_layout.addWidget(migration_hint)
         form.addRow("配置包", migration_box)
@@ -286,9 +287,10 @@ class SettingsPage(QWidget):
         detail = [
             f"已导出配置包：{result.path.name}",
             f"包含分组：{self._section_titles(result.sections)}",
-            f"游戏窗口尺寸组：{result.profile_count} 组",
-            f"模板图片：{result.template_count} 张",
         ]
+        if bundle_mod.SECTION_TASKS_CALIB in result.sections:
+            detail.append(f"游戏窗口尺寸组：{result.profile_count} 组")
+        detail.append(f"模板图片：{result.template_count} 张")
         if result.missing_templates:
             detail.append("")
             detail.append(f"以下 {len(result.missing_templates)} 张模板在磁盘上已缺失，已跳过：")
@@ -351,7 +353,10 @@ class SettingsPage(QWidget):
             return False
 
         cfg = cfg_mod.load_config()
-        self.config_changed.emit(cfg)
+        if bundle_mod.SECTION_GLOBAL in result.sections:
+            self.config_changed.emit(cfg)
+        else:
+            self.bundle_imported.emit(cfg)
         self.refresh()
         done_lines = [
             "配置包已导入并生效。",

@@ -181,6 +181,8 @@ def _extract_section_payload(cfg: dict, sections: tuple[str, ...]) -> tuple[dict
                 tc.pop("leader_id_active", None)
                 if isinstance(tc.get("templates"), dict):
                     tc["templates"].pop("leader_id", None)
+                if SECTION_PERSONAL not in sections and isinstance(tc.get("templates_calib"), dict):
+                    tc["templates_calib"].pop("leader_id", None)
             tasks_out[name] = tc
             # 收集任务模板引用
             templates = tc.get("templates")
@@ -272,9 +274,9 @@ def export_bundle(dest_path, sections, *, cfg: dict | None = None) -> ExportResu
     }
 
     dest = Path(dest_path)
+    tmp = dest.with_name(dest.name + ".tmp")
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".tmp")
         with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
             zf.writestr("config.json", json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -283,6 +285,12 @@ def export_bundle(dest_path, sections, *, cfg: dict | None = None) -> ExportResu
         os.replace(tmp, dest)
     except OSError as exc:
         raise BundleError(f"导出配置包失败：{exc}") from exc
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
     profile_count = len(calib.items(payload)) if SECTION_TASKS_CALIB in norm_sections else 0
     return ExportResult(
@@ -429,6 +437,11 @@ def _merge_imported_config(current: dict, payload: dict, sections: tuple[str, ..
         )
         old_history = copy.deepcopy(old_teaming.get("leader_id_history") or []) if keep_personal else None
         old_active = copy.deepcopy(old_teaming.get("leader_id_active", 0)) if keep_personal else None
+        old_leader_calib = (
+            calib.template_profile(current, "teaming", "leader_id")
+            if keep_personal
+            else None
+        )
 
         if "calib_profiles" in payload:
             merged["calib_profiles"] = copy.deepcopy(payload["calib_profiles"])
@@ -450,6 +463,12 @@ def _merge_imported_config(current: dict, payload: dict, sections: tuple[str, ..
             teaming_blk.setdefault("templates", {})["leader_id"] = old_leader_id
             teaming_blk["leader_id_history"] = old_history
             teaming_blk["leader_id_active"] = old_active
+            valid_leader_calib = (
+                old_leader_calib
+                if old_leader_calib is not None and calib.get(merged, old_leader_calib) is not None
+                else None
+            )
+            teaming_blk.setdefault("templates_calib", {})["leader_id"] = valid_leader_calib
         merged["tasks"] = rebuilt_tasks
 
     if SECTION_PERSONAL in sections:
@@ -472,8 +491,9 @@ def _merge_imported_config(current: dict, payload: dict, sections: tuple[str, ..
             calib.set_template_profile(merged, "teaming", "leader_id", None)
 
     merged = cfg_mod._normalize_sniper(cfg_mod._deep_merge(cfg_mod.DEFAULT_CONFIG, merged))
-    active_prof = calib.active(merged)
-    merged.setdefault("targets", {})["base_size"] = list(active_prof["size"]) if active_prof else None
+    if SECTION_TASKS_CALIB in sections:
+        payload_base = (payload.get("targets") or {}).get("base_size") if isinstance(payload.get("targets"), dict) else None
+        calib.sync_base_size(merged, fallback=payload_base)
     return merged
 
 
@@ -487,7 +507,8 @@ def _leader_cleanup_targets(merged: dict) -> set[str]:
         for rel in (_norm_template_rel(entry.get("slot")),)
         if rel
     }
-    if history:
+    leader_rel = _norm_template_rel((teaming.get("templates") or {}).get("leader_id"))
+    if history or leader_rel == leader_history.ACTIVE_REL:
         keep.add(leader_history.ACTIVE_REL)
     all_leader = set(leader_history._all_slots()) | {leader_history.ACTIVE_REL}
     return all_leader - keep
@@ -496,14 +517,14 @@ def _leader_cleanup_targets(merged: dict) -> set[str]:
 def import_bundle(src_path) -> ImportResult:
     """校验、备份当前配置与模板，并按配置包内分组覆盖导入。"""
     summary, payload, blobs = _read_and_validate_bundle(src_path)
-    if Path(cfg_mod.CONFIG_PATH) == cfg_mod._REAL_CONFIG_PATH and cfg_mod._is_test_process():
-        raise BundleError("测试进程禁止写入真实配置。")
+    if cfg_mod._is_test_process():
+        if Path(cfg_mod.CONFIG_PATH) == cfg_mod._REAL_CONFIG_PATH:
+            raise BundleError("测试进程禁止写入真实配置。")
+        if Path(cfg_mod.PROJECT_ROOT) == cfg_mod._REAL_CONFIG_PATH.parent:
+            raise BundleError("测试进程禁止写入真实模板目录。")
 
     current = cfg_mod.load_config()
     merged = _merge_imported_config(current, payload, summary.sections)
-    missing_top = sorted(set(cfg_mod.DEFAULT_CONFIG) - set(merged))
-    if missing_top:
-        raise BundleError(f"导入后配置缺少顶层键：{'、'.join(missing_top)}")
 
     backup_path = cfg_mod.CONFIG_BACKUP_DIR / f"pre-import-{cfg_mod._stamp()}.zip"
     try:
@@ -525,7 +546,7 @@ def import_bundle(src_path) -> ImportResult:
             fpath = _template_abs_path(rel)
             if fpath.exists():
                 fpath.unlink()
-        cfg_mod.save_config(merged, force=True)
+        cfg_mod.save_config(merged, allow_shrink=True)
     except Exception as exc:
         restore_failed = False
         for rel, old_data in snapshots.items():

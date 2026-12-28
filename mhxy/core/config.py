@@ -686,7 +686,7 @@ def _reject_write(cfg, why):
     raise ConfigWriteRejected("%s（待写内容已留档：%s）" % (why, dest))
 
 
-def _check_write(cfg, force):
+def _check_write(cfg, force, allow_shrink=False):
     if not isinstance(cfg, dict):
         _reject_write(cfg, "配置不是字典")
     if force:
@@ -696,6 +696,8 @@ def _check_write(cfg, force):
     missing = sorted(set(DEFAULT_CONFIG) - set(cfg))
     if missing:
         _reject_write(cfg, "配置残缺，缺顶层键：%s" % "、".join(missing))
+    if allow_shrink:
+        return
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             before = json.load(f)
@@ -763,13 +765,14 @@ def load_config():
     return _normalize_sniper(_deep_merge(DEFAULT_CONFIG, user_cfg))
 
 
-def save_config(cfg, force=False):
+def save_config(cfg, force=False, *, allow_shrink=False):
     """写配置的唯一出口：先过护栏，再留世代快照，最后原子写。
 
     ⚠ 别绕过它自己 open(config.json, "w")—— 绕过就等于把护栏、快照、原子写全丢了，
-    也正是「标定被抹掉却无处可恢复」的成因。确实要重置配置（会触发护栏）时传 force=True。
+    也正是「标定被抹掉却无处可恢复」的成因。确实要重置配置（会触发护栏）时传 force=True；
+    配置包整组覆盖导入可传 allow_shrink=True，仅放行标定数量缩水检查，保留测试禁写与完整性检查。
     """
-    _check_write(cfg, force)
+    _check_write(cfg, force, allow_shrink=allow_shrink)
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     snapshot_config()
     if CONFIG_PATH.exists():

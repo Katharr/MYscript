@@ -505,6 +505,59 @@ class ConfigBundleTests(unittest.TestCase):
         self.assertEqual((self.dst_root / "templates/tm_leader_id_slot1.png").read_bytes(), b"old-slot1")
         self.assertEqual(cfg_mod.load_config()["window_title"], "目标标题")
 
+    def test_import_tasks_only_does_not_leak_source_leader_calib(self):
+        self._use_root(self.src_root)
+        src_cfg = _make_source_cfg()
+        calib.set_template_profile(src_cfg, "teaming", "leader_id", 2)
+        cfg_mod.save_config(src_cfg)
+        self._write_templates(self.src_root, {"templates/tm_escort_entry.png": b"src-escort"})
+        bundle_mod.export_bundle(self.bundle_path, (bundle_mod.SECTION_TASKS_CALIB,))
+
+        with zipfile.ZipFile(self.bundle_path, "r") as zf:
+            exported = json.loads(zf.read("config.json").decode("utf-8"))
+        self.assertNotIn("leader_id", exported["tasks"]["teaming"].get("templates_calib", {}))
+
+        self._use_root(self.dst_root)
+        dst_cfg = self._make_target_cfg()  # 目标机 leader_id 指针 = 1
+        cfg_mod.save_config(dst_cfg)
+        self._write_templates(self.dst_root, {"templates/tm_leader_id.png": b"dst-leader"})
+        bundle_mod.import_bundle(self.bundle_path)
+        after = cfg_mod.load_config()
+        # 新配置中组 1 仍存在，保留目标机自身 leader_id 指针而不是源机的组 2
+        self.assertEqual(calib.template_profile(after, "teaming", "leader_id"), 1)
+        self.assertEqual((self.dst_root / "templates/tm_leader_id.png").read_bytes(), b"dst-leader")
+
+    def test_import_global_only_preserves_legacy_base_size(self):
+        self._use_root(self.src_root)
+        src_cfg = copy.deepcopy(cfg_mod.DEFAULT_CONFIG)
+        src_cfg["window_title"] = "新标题"
+        cfg_mod.save_config(src_cfg)
+        bundle_mod.export_bundle(self.bundle_path, (bundle_mod.SECTION_GLOBAL,))
+
+        self._use_root(self.dst_root)
+        dst_cfg = copy.deepcopy(cfg_mod.DEFAULT_CONFIG)
+        dst_cfg["calib_profiles"] = {"items": [], "active": None}
+        dst_cfg["targets"]["base_size"] = [1280, 720]
+        cfg_mod.save_config(dst_cfg)
+        bundle_mod.import_bundle(self.bundle_path)
+        after = cfg_mod.load_config()
+        self.assertEqual(after["window_title"], "新标题")
+        self.assertEqual(after["targets"]["base_size"], [1280, 720])
+
+    def test_import_legacy_leader_active_without_history_keeps_image(self):
+        self._use_root(self.src_root)
+        src_cfg = copy.deepcopy(cfg_mod.DEFAULT_CONFIG)
+        src_cfg["tasks"]["teaming"]["templates"]["leader_id"] = "templates/tm_leader_id.png"
+        src_cfg["tasks"]["teaming"]["leader_id_history"] = []
+        cfg_mod.save_config(src_cfg)
+        self._write_templates(self.src_root, {"templates/tm_leader_id.png": b"legacy-leader"})
+        bundle_mod.export_bundle(self.bundle_path, (bundle_mod.SECTION_PERSONAL,))
+
+        self._use_root(self.dst_root)
+        cfg_mod.save_config(self._make_target_cfg())
+        bundle_mod.import_bundle(self.bundle_path)
+        self.assertEqual((self.dst_root / "templates/tm_leader_id.png").read_bytes(), b"legacy-leader")
+
 
 if __name__ == "__main__":
     unittest.main()

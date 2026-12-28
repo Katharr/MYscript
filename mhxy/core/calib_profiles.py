@@ -177,6 +177,19 @@ def _sync_mirror(cfg, size):
     cfg.setdefault("targets", {})["base_size"] = _norm_size(size)
 
 
+def sync_base_size(cfg, *, fallback=None):
+    """统一同步派生镜像 targets.base_size：优先取激活尺寸组，无组时写入合法 fallback 或 None。"""
+    prof = active(cfg)
+    if prof is not None:
+        _sync_mirror(cfg, prof["size"])
+        return list(prof["size"])
+    if _size_ok(fallback):
+        _sync_mirror(cfg, fallback)
+        return _norm_size(fallback)
+    cfg.setdefault("targets", {})["base_size"] = None
+    return None
+
+
 def set_active(cfg, pid):
     """切换激活组：写 active + 同步 targets.base_size 镜像。成功返回 True。
     组不存在返回 False（不动任何字段，避免把镜像写坏）。"""

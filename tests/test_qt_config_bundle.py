@@ -119,6 +119,9 @@ class QtConfigBundleTests(unittest.TestCase):
         self.addCleanup(lambda: T.apply_theme(self.app, original_appearance))
 
         win = self.window()
+        win.show_page("escort")
+        escort_page = win.pages["escort"]
+        self.assertEqual(escort_page.mode_label.text(), "演练")
         win.show_page("settings")
         settings = win.pages["settings"]
         spy = QSignalSpy(settings.config_changed)
@@ -143,6 +146,21 @@ class QtConfigBundleTests(unittest.TestCase):
         self.assertTrue(win.role_page.live.isChecked())
         self.assertEqual(win.role_page.cfg["account_launch"]["profiles"][0]["label"], "迁移号")
         self.assertEqual((self.root / "templates/tm_escort_entry.png").read_bytes(), b"escort-bytes")
+        # 切换一个含实战的任务包再测任务页刷新：补测不含 GLOBAL 时不覆写主题偏好
+        src_tasks = copy.deepcopy(cfg_mod.DEFAULT_CONFIG)
+        src_tasks["tasks"]["escort"]["dry_run"] = False
+        tasks_bundle = self.bundle_path.with_name("tasks_only.zip")
+        bundle_mod.export_bundle(tasks_bundle, (bundle_mod.SECTION_TASKS_CALIB,), cfg=src_tasks)
+        win._settings.setValue("window/v3Appearance", "dark")
+        dst_cfg = cfg_mod.load_config()
+        dst_cfg["appearance"] = "light"
+        cfg_mod.save_config(dst_cfg)
+        with patch("mhxy.qtui.settings_page.QFileDialog.getOpenFileName", return_value=(str(tasks_bundle), "")), \
+             patch("mhxy.qtui.settings_page.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes), \
+             patch("mhxy.qtui.settings_page.QMessageBox.information"):
+            self.assertTrue(settings.import_config())
+        self.assertEqual(escort_page.mode_label.text(), "实战")
+        self.assertEqual(win._settings.value("window/v3Appearance"), "dark")
 
     def test_settings_import_button_disabled_when_locked(self):
         win = self.window()

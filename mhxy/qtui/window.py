@@ -325,6 +325,7 @@ class MainWindow(QMainWindow):
 
             page = SettingsPage(self.stack)
             page.config_changed.connect(self._settings_changed)
+            page.bundle_imported.connect(self._config_changed)
             page.set_interaction_locked(self._selection_locked())
             return page
         if key == "about":
@@ -474,8 +475,8 @@ class MainWindow(QMainWindow):
                 page.cfg = copy.deepcopy(cfg)
                 if hasattr(page, "update_windows"):
                     page.update_windows(self.window_states)
-                if hasattr(page, "refresh"):
-                    page.refresh()
+                if hasattr(page, "refresh_config"):
+                    page.refresh_config()
 
     def _calibration_running(self):
         return (bool(self._window_action) or self._launching or self._runner_running()
