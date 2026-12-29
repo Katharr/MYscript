@@ -74,3 +74,21 @@ class WindowSelection:
             raise ValueError("请在顶部选择目标窗口")
         cfg["targets"]["window_handles"] = handles
         return cfg
+
+
+def dungeon_readiness_issue(sel_cnt: int, has_error: bool, cap_in: bool, skip_team: bool):
+    """刷副本与置顶控制栏共用的参战/队长/人数拦截判据（无重型依赖）。"""
+    if has_error:
+        return False, "检测失败", "err", "窗口检测失败，请刷新后重试。"
+    if sel_cnt == 0:
+        return False, "未选角色", "err", "尚未勾选执行角色窗口，请在左侧编队中至少勾选 1 个角色。"
+    if not cap_in:
+        return False, "队长未参战", "err", "全局队长未包含在本次勾选的执行角色中，请在左侧角色编队中勾选队长。"
+    if not skip_team and sel_cnt < 2:
+        return (
+            False,
+            "需≥2角色",
+            "err",
+            "参战窗口不足：自动组队刷副本至少需勾选 2 个角色（或开启「已组队」跳过组队握手）。",
+        )
+    return True, "就绪可运行", "ok", ""

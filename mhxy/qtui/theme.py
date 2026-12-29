@@ -285,6 +285,8 @@ def _style_sheet(font_height):
     QLabel#dailyRowDetail {{ color: {p['TEXT_DIM']}; font-size: 12px; border: none; background: transparent; }}
     QPushButton[role="orderBtn"] {{ min-height: 24px; padding: 0; border-radius: 6px; font-weight: 700; }}
     QPushButton[role="rowAction"] {{ min-height: 24px; padding: 3px 9px; font-size: 12px; border-radius: 6px; }}
+    QPushButton[role="rowDanger"] {{ min-height: 24px; padding: 3px 9px; font-size: 12px; border-radius: 6px; background: {p['ERR_BG']}; color: {p['ERR_FG']}; border: 1px solid {p['ERR_BD']}; font-weight: 600; }}
+    QPushButton[role="rowDanger"]:hover:enabled {{ background: {p['ERR_SOLID']}; color: #FFFFFF; border-color: {p['ERR_SOLID']}; }}
     QFrame#infoBanner {{ background: {p['BG_SUB']}; border: 1px solid {p['DIVIDER']}; border-radius: 8px; }}
     QFrame#infoBanner[tone="warn"] {{ background: {p['WARN_BG']}; border-color: {p['WARN_BD']}; }}
     QFrame#infoBanner[tone="err"] {{ background: {p['ERR_BG']}; border-color: {p['ERR_BD']}; }}

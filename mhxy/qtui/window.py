@@ -27,7 +27,7 @@ from . import theme as T
 from ..core import config as cfg_mod
 from .role_strip import RoleStrip, WindowState
 from .role_window_page import RoleWindowPage
-from .window_selection import WindowSelection
+from .window_selection import WindowSelection, dungeon_readiness_issue
 from .log_panel import LogPanel
 from .log_workspace import LogWorkspace
 from .window_tools import WindowTools
@@ -690,30 +690,27 @@ class MainWindow(QMainWindow):
         self._last_cmd_state = None
         self._update_strip()
 
+    def _effective_selection_status(self) -> tuple[int, bool]:
+        failed = {s.hwnd for s in self.window_states if s.status == "failed"}
+        valid = [h for h in self.selection.selected if h not in failed]
+        cap_in = self.selection.captain in valid if self.selection.captain is not None else False
+        return len(valid), cap_in
+
     def _task_readiness(self, key: str, sel_cnt: int, has_error: bool, cap_in: bool):
+        if key == "dungeon":
+            tc = cfg_mod.task_config(self.cfg, self._effective_task_namespace("dungeon"))
+            return dungeon_readiness_issue(sel_cnt, has_error, cap_in, bool(tc.get("skip_team", False)))
         if has_error:
             return False, "检测失败", "err", "窗口检测失败，请刷新后重试。"
         if sel_cnt == 0:
             return False, "未选角色", "err", "尚未勾选执行角色窗口，请在左侧编队中至少勾选 1 个角色。"
-        if key == "dungeon":
-            if not cap_in:
-                return False, "队长未参战", "err", "全局队长未包含在本次勾选的执行角色中。"
-            tc = cfg_mod.task_config(self.cfg, self._effective_task_namespace("dungeon"))
-            if not tc.get("skip_team", False) and sel_cnt < 2:
-                return (
-                    False,
-                    "需≥2角色",
-                    "err",
-                    "参战窗口不足：自动组队刷副本至少需勾选 2 个角色（或开启「已组队」跳过组队握手）。",
-                )
         return True, "就绪可运行", "ok", ""
 
     def _refresh_task_rail(self, locked: bool):
         p = T.current_palette()
         theme = T.current_appearance()
-        sel_cnt = len(self.selection.selected)
+        sel_cnt, cap_in = self._effective_selection_status()
         has_error = bool(self._window_scan_error)
-        cap_in = self.selection.captain in self.selection.selected if self.selection.captain is not None else False
         running_key, _ = self._running_task_info()
         for key, _title in self.TASK_NAV:
             item = self.task_nav_items[key]
@@ -754,9 +751,8 @@ class MainWindow(QMainWindow):
         running_key, running_title = self._running_task_info()
         running = running_key is not None
         is_runnable = key in self.RUNNABLE_KEYS
-        sel_cnt = len(self.selection.selected)
+        sel_cnt, cap_in = self._effective_selection_status()
         has_error = bool(self._window_scan_error)
-        cap_in = self.selection.captain in self.selection.selected if self.selection.captain is not None else False
 
         if is_runnable:
             if key == "daily":

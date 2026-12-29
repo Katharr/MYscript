@@ -204,6 +204,28 @@ class UiV4ThemeAndWidgetsTests(unittest.TestCase):
         self.assertFalse(page.title_label.isVisible())
         self.assertTrue(page.body_scroll.isVisible())
 
+    def test_sniper_real_config_roundtrip_preserves_live_mode_and_count(self):
+        from mhxy.qtui.sniper_page import SniperPage
+
+        with tempfile.TemporaryDirectory(prefix="mhxy_sniper_rt_") as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            bak_dir = Path(tmp) / "backups"
+            with patch.object(C, "CONFIG_PATH", cfg_path), \
+                 patch.object(C, "CONFIG_BACKUP_DIR", bak_dir), \
+                 patch.object(C, "_CONFIG_CACHE", (None, None)):
+                initial = copy.deepcopy(C.DEFAULT_CONFIG)
+                initial["tasks"]["sniper"]["templates"]["sniper_product"] = "templates/prod.png"
+                C.save_config(initial, force=True)
+                page = self.track(SniperPage())
+                page.set_dry_run(False)
+                page.target_count.setValue(4)
+                page.target_count.editingFinished.emit()
+                page._clear_template_item("sniper_product")
+                reloaded = C.load_config()
+                self.assertFalse(reloaded["tasks"]["sniper"]["dry_run"])
+                self.assertEqual(reloaded["tasks"]["sniper"]["target_count"], 4)
+                self.assertIsNone(reloaded["tasks"]["sniper"]["templates"]["sniper_product"])
+
 
 class UiV4RoleFleetAndWindowToolsTests(unittest.TestCase):
     @classmethod
@@ -585,29 +607,62 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(page.property("role"), "v4page")
 
-    def test_sniper_v4_cards_watchlist_crud_progress_and_sync(self):
-        import numpy as np
+        # 单窗口 status == "failed" 时置顶栏、左侧状态灯与诊断卡同步拦截
+        w._apply_windows([
+            WindowState(101, "测试甲", "ready", False, (1024, 768)),
+            WindowState(102, "测试乙", "failed", False, (1024, 768)),
+        ], "")
+        page.skip_team.click()  # 关闭已组队，恢复需要 2 角色
+        self.app.processEvents()
+        self.assertFalse(w.cmd_action_btn.isEnabled())
+        self.assertEqual(w.task_nav_items["dungeon"].sub_lbl.text(), "需≥2角色")
+        self.assertEqual(page.readiness_badge.text(), "需≥2角色")
+        self.assertEqual(page.readiness_banner.property("tone"), "err")
+
+        # _apply_summary 同步更新横幅文字、徽章与语义色调
+        page._apply_summary("缺组队标定：请补齐模板\n详细行")
+        self.assertEqual(page.readiness.text(), "缺组队标定：请补齐模板")
+        self.assertEqual(page.readiness_badge.text(), "缺少标定")
+        self.assertEqual(page.readiness_banner.property("tone"), "warn")
+
+        # 复用已打开的标定对话框时，会自动切回目标任务并定位目标行
+        from mhxy.qtui import calibration_dialog as cd
+        page._open_calibration("teaming")
+        dlg = page._calibration_dialog
+        self.addCleanup(lambda: dlg.reject() if page._calibration_dialog is dlg else None)
+        dlg.tasks.setCurrentIndex(dlg.tasks.findData("sniper"))
+        cd.open_calibration(page, "teaming", select_target=("templates", "leader_id"))
+        self.assertEqual(dlg.task_name, "teaming")
+        selected_row = dlg.view.currentIndex().row()
+        self.assertEqual(dlg.rows[selected_row][:2], ("templates", "leader_id"))
+        dlg.reject()
+
+    def test_sniper_v4_cards_templates_clear_progress_and_sync(self):
         from mhxy.qtui.role_strip import WindowState
 
-        tpl_path = Path(self.temp.name) / "templates" / "snipe_item.png"
+        tpl_path = Path(self.temp.name) / "templates" / "sniper_product.png"
         tpl_path.parent.mkdir(parents=True, exist_ok=True)
-        tpl_path.write_bytes(b"placeholder")
-        self.cfg["tasks"]["sniper"]["watchlist"] = [
-            {"name": "旧特技装备", "template": str(tpl_path), "max_price": None},
-        ]
-        self.cfg["tasks"]["sniper"].setdefault("templates_calib", {})["旧特技装备"] = 1
+        tpl_path.write_bytes(b"not-a-valid-png")
+        sniper_tc = self.cfg["tasks"]["sniper"]
+        sniper_tc["templates"]["sniper_product"] = str(tpl_path)
+        sniper_tc.setdefault("templates_calib", {})["sniper_product"] = 1
 
-        thumb_patch = patch("mhxy.qtui.sniper_page._load_thumb", return_value=None)
-        thumb_patch.start()
-        self.addCleanup(thumb_patch.stop)
+        # 其余 4 个核心模板也填入同一损坏路径，验证异步校验完成前不会误报齐全
+        for key in ("sniper_buy", "sniper_buy_confirm", "sniper_interference_close", "sniper_success"):
+            sniper_tc["templates"][key] = str(tpl_path)
 
         w = self.window
         w.cfg = copy.deepcopy(self.cfg)
         w._apply_windows([WindowState(101, "测试甲", "ready", False, (1024, 768))], "")
         w.select_all_button.click()
-        w.show_page("sniper")
-        page = w.pages["sniper"]
-        self.app.processEvents()
+        with patch("mhxy.qtui.sniper_page.threading.Thread") as thread_cls:
+            w.show_page("sniper")
+            page = w.pages["sniper"]
+            self.app.processEvents()
+            # 异步解码未完成前显示「正在校验」且不误报齐全
+            self.assertIn("正在校验", page.regions_status.text())
+            self.assertIsNone(page.calibration_readiness())
+            self.assertGreaterEqual(thread_cls.call_count, 1)
 
         # UI 4.0 卡片化：无旧底部启动栏与重复 live_mode 复选框
         self.assertTrue(page.USE_V4_CARDS)
@@ -615,12 +670,16 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.assertFalse(page.start_button.isVisible())
         self.assertFalse(page.stop_button.isVisible())
 
-        # 5 个核心模板 + 1 个自定义监控装备 = 6 行，5 列
+        # 5 个核心模板清单表（5 列 5 行）
         self.assertEqual(page.templates_model.columnCount(), 5)
-        self.assertEqual(page.templates_model.rowCount(), 6)
-        self.assertIn("旧特技装备", page.templates_model.item(5, 0).text())
+        self.assertEqual(page.templates_model.rowCount(), 5)
+        self.assertEqual(page.add_equipment_button.text(), "+ 标定商品模板")
 
-        # 核心模板缺失时同步置顶控制栏与左侧状态灯
+        # 模拟异步解码返回损坏（None），立即切为缺标定并同步置顶栏与左侧状态灯
+        import os
+        sig = (os.path.abspath(str(tpl_path)), os.stat(tpl_path).st_mtime_ns)
+        page._apply_thumbnails([(sig, None)])
+        self.app.processEvents()
         self.assertIn("缺标定", w.task_nav_items["sniper"].sub_lbl.text())
         self.assertIn("缺少 5 项必要标定", w.cmd_reason.text())
 
@@ -647,30 +706,24 @@ class UiV4MainWindowTests(unittest.TestCase):
             page.set_dry_run(True)
         self.assertFalse(page.is_dry_run())
 
-        # 行内标定入口传入对应选中目标
+        # 顶部「+ 标定商品模板」直达 sniper_product
         with patch("mhxy.qtui.calibration_dialog.open_calibration") as open_cal:
-            page._open_calibration_for(("templates", "sniper_product"))
+            page.add_equipment_button.click()
             open_cal.assert_called_with(page, "sniper", select_target=("templates", "sniper_product"))
 
-        # 添加监控装备（通过 commit_image 原子落盘）
-        crop = np.zeros((16, 16, 3), dtype=np.uint8)
-        with patch("mhxy.qtui.calibration_dialog.capture_item", return_value=([1, 2, 16, 16], crop, None)), \
-             patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("新无级别装备", True)), \
-             patch("mhxy.core.vision.encode_png", return_value=b"png"), \
-             patch("mhxy.core.calibration_assets.commit_image", side_effect=lambda cfg, *_: self._save(cfg)) as commit:
-            page.add_equipment_button.click()
-            commit.assert_called_once()
-        self.app.processEvents()
-        self.assertEqual(page.templates_model.rowCount(), 7)
-        self.assertIn("新无级别装备", page.templates_model.item(6, 0).text())
+        # 删除模板引用：保存失败时不污染配置；成功后清路径与 templates_calib 指针但保留磁盘图片
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            page._clear_template_item("sniper_product")
+        self.assertEqual(self.cfg["tasks"]["sniper"]["templates"]["sniper_product"], str(tpl_path))
+        self.assertIn("删除模板引用失败", page.regions_status.text())
 
-        # 删除监控装备：移出清单并清理 templates_calib 指针，但保留磁盘图片文件
-        page._delete_watchlist_item(0)
+        page._clear_template_item("sniper_product")
         self.app.processEvents()
-        self.assertEqual(page.templates_model.rowCount(), 6)
-        self.assertEqual([it["name"] for it in self.cfg["tasks"]["sniper"]["watchlist"]], ["新无级别装备"])
-        self.assertNotIn("旧特技装备", self.cfg["tasks"]["sniper"].get("templates_calib", {}))
+        self.assertIsNone(self.cfg["tasks"]["sniper"]["templates"]["sniper_product"])
+        self.assertNotIn("sniper_product", self.cfg["tasks"]["sniper"].get("templates_calib", {}))
         self.assertTrue(tpl_path.exists())
+        del_btn_product = dict((k, b) for b, k in page._row_delete_buttons)["sniper_product"]
+        self.assertFalse(del_btn_product.isEnabled())
 
         # 各窗口实时抢购进度表与徽章联动
         page._render_progress((("测试甲", 2, 3, "等待旧提示消失"), ("测试乙", 0, 3, "识别中")))
@@ -688,15 +741,12 @@ class UiV4MainWindowTests(unittest.TestCase):
             self.assertFalse(widget.isEnabled())
         page._start_pending = False
         page._set_editable(True)
+        self.assertFalse(del_btn_product.isEnabled())
 
         # 切换暗色主题不报错
         w.theme_toggle_button.click()
         self.app.processEvents()
         self.assertEqual(page.property("role"), "v4page")
-        for _ in range(50):
-            if not page._thumb_pending:
-                break
-            QTest.qWait(10)
 
     def test_set_dry_run_rolls_back_state_on_save_failure(self):
         from mhxy.qtui.role_strip import WindowState

@@ -175,6 +175,23 @@ class CalibrationDialog(QDialog):
             self.model.item(row, 2).setForeground(QColor(T.SUCCESS if self._tracks_profile and pid == active and calib.get(self.cfg, pid)
                                                        else T.TEXT_DIM))
 
+    def select_target(self, target, task_name=None):
+        """按需切回指定任务并选中目标行，供外部行内标定入口复用。"""
+        if task_name and task_name != self.task_name and not self._busy:
+            idx = self.tasks.findData(task_name)
+            if idx >= 0:
+                self.tasks.setCurrentIndex(idx)
+            else:
+                self.task_name = task_name
+                self.refresh()
+        if target is None:
+            return
+        wanted = tuple(target)
+        for row, item in enumerate(self.rows):
+            if item[:2] == wanted:
+                self.view.selectRow(row)
+                break
+
     def _select_task(self):
         name = self.tasks.currentData()
         if name is None:
@@ -514,28 +531,23 @@ class CalibrationDialog(QDialog):
 
 
 def open_calibration(page, task_name=None, select_target=None):
-    """现有任务页的统一入口；阻止在运行或另一个编辑器打开时标定。"""
-    if page._start_pending or page._runtime_running() or getattr(page, "_editor", None) is not None:
+    """现有任务页的统一入口；阻止在运行、框选或另一个编辑器打开时标定。"""
+    if (page._start_pending or page._runtime_running()
+            or getattr(page, "_editor", None) is not None
+            or getattr(page, "_capturing", False)):
         return
     if getattr(page.window(), "_calibration_running", lambda: False)():
         return
+    target_task = task_name or page.task_name
     existing = getattr(page, "_calibration_dialog", None)
     if existing is not None:
-        if select_target is not None:
-            for row, item in enumerate(existing.rows):
-                if item[:2] == tuple(select_target):
-                    existing.view.selectRow(row)
-                    break
+        existing.select_target(select_target, target_task)
         existing.raise_()
         existing.activateWindow()
         return
-    dialog = CalibrationDialog(page, task_name or page.task_name,
+    dialog = CalibrationDialog(page, target_task,
                                page.cfg if page._cfg_supplied else None)
-    if select_target is not None:
-        for row, item in enumerate(dialog.rows):
-            if item[:2] == tuple(select_target):
-                dialog.view.selectRow(row)
-                break
+    dialog.select_target(select_target)
     page._calibration_dialog = dialog
 
     def saved(cfg):

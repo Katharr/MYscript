@@ -2,22 +2,20 @@
 
 import copy
 import os
-import re
 import threading
 
 from PySide6.QtCore import Qt, QSize, Signal, Slot
 from PySide6.QtGui import QIcon, QImage, QPixmap, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFrame, QHBoxLayout, QInputDialog, QLabel,
-    QPushButton, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QPushButton, QWidget,
 )
 
-from ..core import calib_profiles as calib, calibration_assets, config as cfg_mod, vision
+from ..core import config as cfg_mod, vision
 from ..tasks.sniper import SniperTask
 from . import theme as T
 from .task_page import TaskPage
 from .widgets import (
-    Card, SpinBox as QSpinBox, TableView as QTableView,
+    Card, FlowLayout, SpinBox as QSpinBox, TableView as QTableView,
     field_row, make_badge, set_window_summary, update_badge,
 )
 
@@ -93,10 +91,11 @@ class SniperPage(TaskPage):
         self._thumb_pending = set()
         self._template_signatures = {}
         self._template_rows = []
+        self._last_table_state = None
         self._row_action_buttons = []
+        self._row_delete_buttons = []
         self._progress_snapshot = None
         self._calibration_dialog = None
-        self._capturing = False
         self._window_snapshot = None
         self._saved_count = 1
         self._missing_core = None
@@ -112,12 +111,12 @@ class SniperPage(TaskPage):
         # ---- 卡片 1：监控模板与购买上限 ----
         actions_host = QWidget(self)
         actions_host.setObjectName("cleanHost")
-        actions = QHBoxLayout(actions_host)
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(6)
-        self.add_equipment_button = QPushButton("+ 添加装备", actions_host)
+        actions = FlowLayout(actions_host, spacing=6)
+        self.add_equipment_button = QPushButton("+ 标定商品模板", actions_host)
         self.add_equipment_button.setProperty("role", "rowAction")
-        self.add_equipment_button.clicked.connect(self._add_watchlist_item)
+        self.add_equipment_button.clicked.connect(
+            lambda: self._open_calibration_for(("templates", "sniper_product")),
+        )
         self.calibration_button = QPushButton("标定区域与模板", actions_host)
         self.calibration_button.setProperty("role", "rowAction")
         self.calibration_button.clicked.connect(lambda: self._open_calibration())
@@ -179,6 +178,15 @@ class SniperPage(TaskPage):
         self.content_layout.addWidget(progress_card)
         self.content_layout.addStretch(1)
 
+    def _can_edit(self) -> bool:
+        return not (self._start_pending or self._runtime_running()
+                    or self._calibration_dialog is not None)
+
+    def _set_banner(self, text: str, tone: str = ""):
+        self.regions_status.setText(text)
+        T.set_tone(self.regions_banner, tone)
+        T.set_tone(self.regions_status, tone)
+
     def _fit_templates_height(self):
         hdr_h = max(32, self.templates_view.horizontalHeader().height() or 32)
         rows = max(1, self.templates_model.rowCount())
@@ -190,8 +198,7 @@ class SniperPage(TaskPage):
         return bool(cfg_mod.task_config(self.cfg, self.TASK_NAME).get("dry_run", True))
 
     def set_dry_run(self, is_dry: bool) -> None:
-        if (self._start_pending or self._runtime_running()
-                or self._calibration_dialog is not None or self._capturing):
+        if not self._can_edit():
             return
         self._save_edits(dry_run=bool(is_dry))
 
@@ -211,7 +218,7 @@ class SniperPage(TaskPage):
         self.target_count.blockSignals(False)
         self._saved_count = self.target_count.value()
         self.mode_label.setText("演练" if tc.get("dry_run", True) else "实战")
-        self._rebuild_templates_table(tc)
+        self._sync_templates_table(tc)
         self._update_regions_and_readiness(tc)
         if self._window_snapshot is not None:
             self.update_windows(*self._window_snapshot)
@@ -219,7 +226,7 @@ class SniperPage(TaskPage):
         return self.cfg
 
     def _save_edits(self, *args, dry_run=None):
-        if self._start_pending or self._runtime_running():
+        if not self._can_edit():
             return False
         new_count = self.target_count.value()
         changed_count = new_count != self._saved_count
@@ -240,9 +247,7 @@ class SniperPage(TaskPage):
             self.target_count.blockSignals(False)
             msg = "配置保存失败：" + str(exc)
             self.log_panel.append(msg, "error", self.LOG_SOURCE)
-            self.regions_status.setText(msg)
-            T.set_tone(self.regions_banner, "err")
-            T.set_tone(self.regions_status, "err")
+            self._set_banner(msg, "err")
             return False
         self.cfg = cfg
         self._saved_count = new_count
@@ -253,13 +258,11 @@ class SniperPage(TaskPage):
         return True
 
     def _build_template_entries(self, tc):
-        entries = []
         templates = tc.get("templates") or {}
-        for key, label, _hint in SniperTask.CALIBRATION["templates"]:
-            entries.append(("templates", key, label, templates.get(key)))
-        for idx, item in enumerate(tc.get("watchlist") or []):
-            entries.append(("watchlist", idx, str(item.get("name") or f"装备 #{idx + 1}"), item.get("template")))
-        return entries
+        return [
+            (key, label, templates.get(key))
+            for key, label, _hint in SniperTask.CALIBRATION["templates"]
+        ]
 
     def _clear_action_widgets(self):
         for btn in self._row_action_buttons:
@@ -267,20 +270,26 @@ class SniperPage(TaskPage):
             btn.setParent(None)
             btn.deleteLater()
         self._row_action_buttons = []
+        self._row_delete_buttons = []
 
-    def _rebuild_templates_table(self, tc):
+    def _sync_templates_table(self, tc):
         entries = self._build_template_entries(tc)
+        table_state = tuple((key, path or "") for key, _label, path in entries)
+        editable = self._can_edit()
+
+        if table_state == self._last_table_state and self.templates_model.rowCount() == len(entries):
+            self._template_rows = entries
+            self._refresh_thumbnails(entries)
+            self._set_editable(editable)
+            return
+
+        self._last_table_state = table_state
         self._clear_action_widgets()
         self.templates_model.removeRows(0, self.templates_model.rowCount())
         self._template_rows = entries
-        valid_keys = {(kind, key) for kind, key, _label, _path in entries}
-        self._template_signatures = {k: v for k, v in self._template_signatures.items() if k in valid_keys}
 
-        editable = not self._start_pending and not self._runtime_running() and not self._capturing
-        pending = {}
-        for row, (kind, key, label, path) in enumerate(entries):
-            prefix = label if kind == "templates" else f"[装备] {label}"
-            name_item = QStandardItem(prefix)
+        for row, (key, label, path) in enumerate(entries):
+            name_item = QStandardItem(label)
             name_item.setToolTip(label)
             thumb_item = QStandardItem("未标定")
             status_item = QStandardItem("未标定")
@@ -298,24 +307,32 @@ class SniperPage(TaskPage):
             cal_btn.setProperty("role", "rowAction")
             cal_btn.setEnabled(editable)
             cal_btn.clicked.connect(
-                lambda _checked=False, target=(kind, key): self._open_calibration_for(target),
+                lambda _checked=False, k=key: self._open_calibration_for(("templates", k)),
             )
             wl.addWidget(cal_btn)
             self._row_action_buttons.append(cal_btn)
-            if kind == "watchlist":
-                del_btn = QPushButton("删除", wrap)
-                del_btn.setProperty("role", "danger")
-                del_btn.setStyleSheet("min-height:24px; padding:3px 9px; font-size:12px; border-radius:6px;")
-                del_btn.setEnabled(editable)
-                del_btn.clicked.connect(lambda _checked=False, idx=key: self._delete_watchlist_item(idx))
-                wl.addWidget(del_btn)
-                self._row_action_buttons.append(del_btn)
+
+            del_btn = QPushButton("删除", wrap)
+            del_btn.setProperty("role", "rowDanger")
+            del_btn.setToolTip("仅清除配置中的模板引用与尺寸归属，保留磁盘原图")
+            del_btn.setEnabled(editable and bool(path))
+            del_btn.clicked.connect(lambda _checked=False, k=key: self._clear_template_item(k))
+            wl.addWidget(del_btn)
+            self._row_action_buttons.append(del_btn)
+            self._row_delete_buttons.append((del_btn, key))
             wl.addStretch()
             self.templates_view.setIndexWidget(self.templates_model.index(row, 4), wrap)
 
-            sig_key = (kind, key)
+        self._fit_templates_height()
+        self._refresh_thumbnails(entries)
+
+    def _refresh_thumbnails(self, entries):
+        valid_keys = {key for key, _label, _path in entries}
+        self._template_signatures = {k: v for k, v in self._template_signatures.items() if k in valid_keys}
+        pending = {}
+        for row, (key, _label, path) in enumerate(entries):
             signature = _template_signature(path)
-            self._template_signatures[sig_key] = signature
+            self._template_signatures[key] = signature
             if signature in self._thumb_cache:
                 self._render_thumbnail(row, self._thumb_cache[signature])
             elif signature is None or signature[1] is None:
@@ -324,8 +341,6 @@ class SniperPage(TaskPage):
                 self._render_thumbnail(row, None, loading=True)
                 if signature not in self._thumb_pending:
                     pending[signature] = path
-
-        self._fit_templates_height()
         if not pending:
             return
         self._thumb_pending.update(pending)
@@ -347,24 +362,26 @@ class SniperPage(TaskPage):
             f"{label}：{'已标定' if (tc.get('regions') or {}).get(key) else '整窗检测'}"
             for key, label, *_ in SniperTask.CALIBRATION["regions"]
         )
-        missing = 0
-        for row, (kind, key, _label, path) in enumerate(self._template_rows):
-            if kind != "templates":
-                continue
-            sig = self._template_signatures.get((kind, key))
+        missing = loading = 0
+        for key, _label, _path in self._template_rows:
+            sig = self._template_signatures.get(key)
             if sig is None or sig[1] is None:
                 missing += 1
-            elif sig in self._thumb_cache and self._thumb_cache[sig] is None:
+            elif sig not in self._thumb_cache:
+                loading += 1
+            elif self._thumb_cache[sig] is None:
                 missing += 1
-        self._missing_core = missing
         if missing:
-            self.regions_status.setText(f"{region_text}  ·  缺少 {missing} 项核心模板标定")
-            T.set_tone(self.regions_banner, "warn")
-            T.set_tone(self.regions_status, "warn")
+            self._missing_core = missing
+            extra = f"（另 {loading} 项校验中）" if loading else ""
+            self._set_banner(f"{region_text}  ·  缺少 {missing} 项核心模板标定{extra}", "warn")
+        elif loading:
+            # 异步解码未完成前不提前报“齐全”，避免损坏文件闪烁成绿灯
+            self._missing_core = None
+            self._set_banner(f"{region_text}  ·  正在校验 {loading} 项核心模板…", "")
         else:
-            self.regions_status.setText(f"{region_text}  ·  核心模板齐全")
-            T.set_tone(self.regions_banner, "")
-            T.set_tone(self.regions_status, "")
+            self._missing_core = 0
+            self._set_banner(f"{region_text}  ·  核心模板齐全", "")
 
     def _render_thumbnail(self, row, image, loading=False):
         if row < 0 or row >= self.templates_model.rowCount():
@@ -388,8 +405,8 @@ class SniperPage(TaskPage):
                 if old[0] == signature[0] and old != signature:
                     del self._thumb_cache[old]
             self._thumb_cache[signature] = image
-            for row, (kind, key, _label, _path) in enumerate(self._template_rows):
-                if self._template_signatures.get((kind, key)) == signature:
+            for row, (key, _label, _path) in enumerate(self._template_rows):
+                if self._template_signatures.get(key) == signature:
                     self._render_thumbnail(row, image)
         self._update_regions_and_readiness()
         self.readiness_changed.emit()
@@ -421,10 +438,12 @@ class SniperPage(TaskPage):
             update_badge(self.progress_badge, "待启动", "neutral")
 
     def _on_template_double_clicked(self, index):
+        if not self._can_edit():
+            return
         row = index.row()
         if 0 <= row < len(self._template_rows):
-            kind, key, _label, _path = self._template_rows[row]
-            self._open_calibration_for((kind, key))
+            key, _label, _path = self._template_rows[row]
+            self._open_calibration_for(("templates", key))
 
     def _open_calibration_for(self, target):
         from .calibration_dialog import open_calibration
@@ -436,84 +455,27 @@ class SniperPage(TaskPage):
 
         open_calibration(self)
 
-    def _notify_strip(self):
-        update = getattr(self.window(), "_update_strip", None)
-        if callable(update):
-            update()
-
-    def _add_watchlist_item(self):
-        if (self._start_pending or self._runtime_running()
-                or self._calibration_dialog is not None or self._capturing):
-            return
-        from .calibration_dialog import capture_item
-
-        self._capturing = True
-        self._set_editable(False)
-        self._notify_strip()
-        try:
-            draft = copy.deepcopy(self.cfg) if self._cfg_supplied else cfg_mod.load_config()
-            captured = capture_item(self, draft, "框选装备图标和名字，不含价格")
-            if captured is None:
-                return
-            _roi, crop, pid = captured
-            raw, ok = QInputDialog.getText(self, "添加监控装备", "装备名称（支持中文）：")
-            if not ok:
-                return
-            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw).strip().rstrip(".")
-            if not name or name in (".", ".."):
-                raise ValueError("装备名称不能为空。")
-            tc = cfg_mod.task_config(draft, self.TASK_NAME)
-            if any(it.get("name") == name for it in tc.get("watchlist", [])):
-                raise ValueError("装备名称已存在。")
-            path = f"templates/{name}.png"
-            tc.setdefault("watchlist", []).append({"name": name, "template": path, "max_price": None})
-            cfg_mod.set_task_config(draft, self.TASK_NAME, tc)
-            if pid is not None:
-                calib.set_task_profile(draft, self.TASK_NAME, pid)
-                calib.set_template_profile(draft, self.TASK_NAME, name, pid)
-            if crop is None or crop.size == 0:
-                raise ValueError("截图为空，请重新框选。")
-            encoded = vision.encode_png(crop)
-            calibration_assets.commit_image(draft, path, encoded)
-            self.cfg = draft
-            self.config_changed.emit(copy.deepcopy(draft))
-            self.refresh_config()
-        except Exception as exc:
-            msg = "添加装备失败：" + str(exc)
-            self.log_panel.append(msg, "error", self.LOG_SOURCE)
-            self.regions_status.setText(msg)
-            T.set_tone(self.regions_banner, "err")
-            T.set_tone(self.regions_status, "err")
-        finally:
-            self._capturing = False
-            self._set_editable(not self._start_pending and not self._runtime_running())
-            self._notify_strip()
-
-    def _delete_watchlist_item(self, index: int):
-        if (self._start_pending or self._runtime_running()
-                or self._calibration_dialog is not None or self._capturing):
+    def _clear_template_item(self, key: str):
+        if not self._can_edit():
             return
         try:
             draft = copy.deepcopy(self.cfg) if self._cfg_supplied else cfg_mod.load_config()
             tc = cfg_mod.task_config(draft, self.TASK_NAME)
-            watchlist = tc.get("watchlist") or []
-            if not (0 <= index < len(watchlist)):
+            templates = tc.setdefault("templates", {})
+            if not templates.get(key):
                 return
-            removed = watchlist.pop(index)
-            name = removed.get("name")
-            if name not in tc.get("templates", {}) and not any(it.get("name") == name for it in watchlist):
-                tc.get("templates_calib", {}).pop(name, None)
+            templates[key] = None
+            tc.get("templates_calib", {}).pop(key, None)
             cfg_mod.set_task_config(draft, self.TASK_NAME, tc)
             cfg_mod.save_config(draft)
-            self.cfg = draft
-            self.config_changed.emit(copy.deepcopy(draft))
-            self.refresh_config()
         except Exception as exc:
-            msg = "删除装备失败：" + str(exc)
+            msg = "删除模板引用失败：" + str(exc)
             self.log_panel.append(msg, "error", self.LOG_SOURCE)
-            self.regions_status.setText(msg)
-            T.set_tone(self.regions_banner, "err")
-            T.set_tone(self.regions_status, "err")
+            self._set_banner(msg, "err")
+            return
+        self.cfg = draft
+        self.refresh_config()
+        self.config_changed.emit(copy.deepcopy(draft))
 
     def update_windows(self, states, error=""):
         from .role_window_page import target_indices
@@ -535,13 +497,17 @@ class SniperPage(TaskPage):
     start = toggle_run
 
     def _set_editable(self, editable):
-        enabled = bool(editable) and not self._capturing
+        enabled = bool(editable)
+        del_map = dict((k, b) for b, k in self._row_delete_buttons)
+        path_map = {key: path for key, _label, path in self._template_rows}
         for widget in (
             self.target_count, self.add_equipment_button,
             self.refresh_button, self.calibration_button,
             *self._row_action_buttons,
         ):
             widget.setEnabled(enabled)
+        for key, btn in del_map.items():
+            btn.setEnabled(enabled and bool(path_map.get(key)))
 
     def _start_result(self, ok, problems):
         super()._start_result(ok, problems)

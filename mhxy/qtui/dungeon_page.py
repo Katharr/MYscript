@@ -25,6 +25,7 @@ from ..tasks.base import dungeon_tasks
 from . import theme as T
 from .role_window_page import target_indices
 from .task_page import TaskPage
+from .window_selection import dungeon_readiness_issue
 from .widgets import (
     Card, CheckTable, ComboBox as QComboBox, ToggleSwitch,
     field_row, make_badge, update_badge,
@@ -157,14 +158,14 @@ class DungeonPage(TaskPage):
 
         self.skip_team = ToggleSwitch(False, plan_card)
         self.skip_team.setToolTip("跳过组队，直接开刷")
-        self.skip_team.toggled.connect(self._on_skip_team_toggled)
+        self.skip_team.toggled.connect(lambda _c: self._on_option_toggled(self.skip_team, "skip_team"))
         plan_card.body.addWidget(field_row(
             "已组队（跳过组队握手）", "队伍已在游戏内组好时开启，直接带队进本", self.skip_team,
         ))
 
         self.auto_disband = ToggleSwitch(False, plan_card)
         self.auto_disband.setToolTip("所有所选角色退出队伍")
-        self.auto_disband.toggled.connect(self._on_auto_disband_toggled)
+        self.auto_disband.toggled.connect(lambda _c: self._on_option_toggled(self.auto_disband, "auto_disband"))
         plan_card.body.addWidget(field_row(
             "跑完自动解散队伍", "通关后所有参战角色退队，衔接后续单人任务", self.auto_disband,
             with_divider=False,
@@ -224,19 +225,16 @@ class DungeonPage(TaskPage):
         T.set_tone(self.readiness_banner, banner_tone)
         T.set_tone(self.readiness, banner_tone)
 
-    def _on_skip_team_toggled(self, _checked: bool):
-        if not self._save_options():
-            old = bool(cfg_mod.task_config(self.cfg, self._selected).get("skip_team", False)) if self._selected else False
-            self.skip_team.blockSignals(True)
-            self.skip_team.setChecked(old)
-            self.skip_team.blockSignals(False)
+    def _can_edit(self) -> bool:
+        return not (self._start_pending or self._runtime_running()
+                    or getattr(self, "_calibration_dialog", None) is not None)
 
-    def _on_auto_disband_toggled(self, _checked: bool):
+    def _on_option_toggled(self, control, key: str):
         if not self._save_options():
-            old = bool(cfg_mod.task_config(self.cfg, self._selected).get("auto_disband", False)) if self._selected else False
-            self.auto_disband.blockSignals(True)
-            self.auto_disband.setChecked(old)
-            self.auto_disband.blockSignals(False)
+            old = bool(cfg_mod.task_config(self.cfg, self._selected).get(key, False)) if self._selected else False
+            control.blockSignals(True)
+            control.setChecked(old)
+            control.blockSignals(False)
 
     @property
     def selected_task(self):
@@ -252,9 +250,7 @@ class DungeonPage(TaskPage):
         return bool(cfg_mod.task_config(self.cfg, namespace).get("dry_run", True))
 
     def set_dry_run(self, is_dry: bool) -> None:
-        if (self._start_pending or self._runtime_running()
-                or getattr(self, "_calibration_dialog", None) is not None
-                or not self._selected):
+        if not self._can_edit() or not self._selected:
             return
         self._save_options(dry_run=bool(is_dry))
 
@@ -309,7 +305,7 @@ class DungeonPage(TaskPage):
         self.dungeon_combo.blockSignals(False)
 
     def _save_options(self, _checked=False, *, dry_run=None):
-        if self._start_pending or self._runtime_running() or not self._selected:
+        if not self._can_edit() or not self._selected:
             return False
         try:
             cfg = copy.deepcopy(self.cfg) if self._cfg_supplied else cfg_mod.load_config()
@@ -330,7 +326,7 @@ class DungeonPage(TaskPage):
         return True
 
     def _select_dungeon(self, row):
-        if row < 0 or self._start_pending or self._runtime_running():
+        if row < 0 or not self._can_edit():
             return
         selected = self.dungeon_combo.itemData(row)
         if selected not in self._dungeon_names or selected == self._selected:
@@ -487,23 +483,14 @@ class DungeonPage(TaskPage):
         ]
         self.readiness_table.set_rows(rows)
 
-        # 拦截提示优先级与置顶控制栏一致
+        # 拦截提示优先级与置顶控制栏共用单一真源
         cap_txt = f"全局队长：{self._captain_label}"
-        if self._window_error:
-            summary = f"窗口检测失败：{self._window_error}"
-            badge_text, badge_tone, banner_tone = "检测失败", "err", "err"
-            self._calibration_ok = False
-        elif n == 0:
-            summary = f"{cap_txt} · 尚未勾选参战窗口，请在左侧编队中至少勾选 1 个角色。"
-            badge_text, badge_tone, banner_tone = "未选角色", "err", "err"
-            self._calibration_ok = False
-        elif not self._captain_in:
-            summary = f"{cap_txt} 未勾选参战，请先在左侧角色编队中勾选队长。"
-            badge_text, badge_tone, banner_tone = "队长未参战", "err", "err"
-            self._calibration_ok = False
-        elif not skip and n < 2:
-            summary = f"{cap_txt} · 参战窗口不足（当前 {n} 个），自动组队至少需 2 个角色或开启「已组队」。"
-            badge_text, badge_tone, banner_tone = "需≥2角色", "err", "err"
+        ok, issue_badge, issue_tone, issue_reason = dungeon_readiness_issue(
+            n, bool(self._window_error), self._captain_in, skip,
+        )
+        if not ok:
+            summary = (f"{issue_reason}" if self._window_error else f"{cap_txt} · {issue_reason}")
+            badge_text, badge_tone, banner_tone = issue_badge, issue_tone, issue_tone
             self._calibration_ok = False
         elif missing_t > 0:
             summary = f"{cap_txt} · 缺组队标定：请在「组队标定」中补齐 {missing_t} 项必要区域或模板。"
@@ -535,15 +522,20 @@ class DungeonPage(TaskPage):
 
     @Slot(str)
     def _apply_summary(self, summary):
-        """把后台或测试桥接传回的摘要安全地落到主线程控件。"""
+        """把后台或测试桥接传回的摘要安全地落到主线程控件，并同步徽章与色调。"""
         if self._closed:
             return
         self._summary = str(summary)
-        self.readiness.setText(self._summary.split("\n", 1)[0])
-
-    def _has_disband_template(self):
-        done, need = self._disband_calibration()
-        return done == need
+        first = self._summary.split("\n", 1)[0]
+        if any(tok in first for tok in ("失败", "未选", "未参战", "不足", "未收录")):
+            badge_text, badge_tone, banner_tone = "未就绪", "err", "err"
+        elif "缺" in first:
+            badge_text, badge_tone, banner_tone = "缺少标定", "warn", "warn"
+        elif any(tok in first for tok in ("就绪", "可运行")):
+            badge_text, badge_tone, banner_tone = "就绪可运行", "ok", ""
+        else:
+            badge_text, badge_tone, banner_tone = "已更新", "neutral", ""
+        self._set_banner(first, badge_text, badge_tone, banner_tone)
 
     def _open_calibration(self, task_name=None):
         from .calibration_dialog import open_calibration
