@@ -275,7 +275,7 @@ python 打包工具\build.py
 
 ## 开发验收
 
-界面改造以 [UI 3.0 视觉与布局规范](docs/视觉设计规范.md)为基准，功能范围与有效业务契约见[规格索引](docs/specs/README.md)。3.0 是后续设计目标，正式 Qt 界面尚未完成该轮改造。
+界面重构以 UI 4.0（A+B 融合版，GitHub Issue `#5`）为准，有效业务契约见[规格索引](docs/specs/README.md)。
 
 使用受支持的 Python，在项目根目录安装 `requirements-dev.txt`，再运行：
 
