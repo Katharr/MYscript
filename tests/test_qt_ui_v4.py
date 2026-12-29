@@ -102,6 +102,11 @@ class UiV4ThemeAndWidgetsTests(unittest.TestCase):
 
         badge = self.track(W.make_badge("就绪可运行", "ok"))
         self.assertEqual(badge.text(), "就绪可运行")
+        self.assertEqual(badge.property("role"), "badge")
+        self.assertEqual(badge.property("badgeTone"), "ok")
+        W.update_badge(badge, "缺少标定", "warn")
+        self.assertEqual(badge.text(), "缺少标定")
+        self.assertEqual(badge.property("badgeTone"), "warn")
 
         chk = self.track(W.RoleCheckBox(False))
         chk.set_state(True, T.current_palette())
@@ -111,8 +116,18 @@ class UiV4ThemeAndWidgetsTests(unittest.TestCase):
         self.assertEqual(card.objectName(), "protoCard")
         row = W.field_row("开关项", "说明文字", sw)
         self.assertEqual(row.objectName(), "fieldRow")
+        self.assertEqual(row.title_label.objectName(), "fieldTitle")
+        self.assertEqual(row.desc_label.objectName(), "fieldDesc")
+        self.assertIs(row.title_label.buddy(), sw)
         card.body.addWidget(row)
+        table = W.CheckTable(["检查项", "来源", "状态"], card)
+        self.assertEqual(table.objectName(), "checkTable")
+        table.set_rows([["活动列表区", W.make_badge("通用标定", "neutral"), W.make_badge("已继承", "ok")]])
+        self.assertEqual(table.rowCount(), 1)
+        card.body.addWidget(table)
         card.show()
+        T.apply_theme(self.app, "dark")
+        T.apply_theme(self.app, "light")
         self.app.processEvents()
 
     def test_mode_segment_emits_only_on_change_and_respects_disabled_state(self):
@@ -164,7 +179,30 @@ class UiV4ThemeAndWidgetsTests(unittest.TestCase):
         self.assertIn("QFrame#taskRail", qss)
         self.assertIn("QFrame#cmdBar", qss)
         self.assertIn("QFrame#protoCard", qss)
+        self.assertIn("QFrame#dailyRow", qss)
+        self.assertIn("QTableWidget#checkTable", qss)
+        self.assertIn('QLabel[role="badge"]', qss)
+        self.assertIn('QWidget[role="v4page"]', qss)
         self.assertNotIn("QFrame { border: none", qss)
+
+    def test_task_page_v4_cards_hides_legacy_bottom_controls(self):
+        from mhxy.qtui.task_page import TaskPage
+
+        class _V4TaskPage(TaskPage):
+            TASK_NAME = "escort"
+            TITLE = "运镖"
+            USE_V4_CARDS = True
+
+        page = self.track(_V4TaskPage(cfg=copy.deepcopy(C.DEFAULT_CONFIG)))
+        page.show()
+        self.app.processEvents()
+        self.assertEqual(page.property("role"), "v4page")
+        self.assertEqual(page.body.objectName(), "v4PageBody")
+        self.assertFalse(page.start_button.isVisible())
+        self.assertFalse(page.stop_button.isVisible())
+        self.assertFalse(page.mode_label.isVisible())
+        self.assertFalse(page.title_label.isVisible())
+        self.assertTrue(page.body_scroll.isVisible())
 
 
 class UiV4RoleFleetAndWindowToolsTests(unittest.TestCase):
@@ -317,26 +355,29 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.assertFalse(w.cmd_mode_seg.isVisible())
         self.assertTrue(w.cmd_action_btn.isVisible())
 
-        # 宝图：默认演练安全态，切换拨杆同步配置与任务页复选框
+        # 宝图：默认演练安全态，页内不再重复旧模式复选框与旧底部栏，置顶拨杆同步配置
         w.show_page("treasure_map")
         self.app.processEvents()
         page = w.pages["treasure_map"]
         self.assertTrue(w.cmd_mode_seg.isVisible())
         self.assertFalse(w.cmd_daily_note.isVisible())
         self.assertTrue(w.cmd_mode_seg._is_dry)
-        self.assertFalse(page.live_mode.isChecked())
+        self.assertFalse(hasattr(page, "live_mode"))
+        self.assertFalse(page.start_button.isVisible())
+        self.assertFalse(page.stop_button.isVisible())
         self.assertIn("演练", w.cmd_action_btn.text())
 
         w.cmd_mode_seg.btn_live.click()
         self.app.processEvents()
         self.assertFalse(self.cfg["tasks"]["treasure_map"]["dry_run"])
-        self.assertTrue(page.live_mode.isChecked())
+        self.assertFalse(page.is_dry_run())
         self.assertFalse(w.cmd_mode_seg._is_dry)
         self.assertIn("实战", w.cmd_action_btn.text())
         self.assertIn("实战", w.task_nav_items["treasure_map"].sub_lbl.text())
 
-        # 反向同步：任务页内切换回演练
-        page.live_mode.setChecked(False)
+        # 反向同步：通过页面 set_dry_run 切回演练
+        page.set_dry_run(True)
+        w._update_strip()
         self.app.processEvents()
         self.assertTrue(self.cfg["tasks"]["treasure_map"]["dry_run"])
         self.assertTrue(w.cmd_mode_seg._is_dry)
@@ -429,7 +470,7 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIn("整理背包", w.cmd_action_btn.text())
 
-    def test_set_dry_run_rolls_back_checkbox_on_save_failure(self):
+    def test_set_dry_run_rolls_back_state_on_save_failure(self):
         from mhxy.qtui.role_strip import WindowState
 
         w = self.window
@@ -437,12 +478,176 @@ class UiV4MainWindowTests(unittest.TestCase):
         w.select_all_button.click()
         w.show_page("treasure_map")
         page = w.pages["treasure_map"]
-        self.assertFalse(page.live_mode.isChecked())
+        self.assertTrue(page.is_dry_run())
         with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
             page.set_dry_run(False)
-        self.assertFalse(page.live_mode.isChecked())
         self.assertTrue(page.is_dry_run())
         self.assertEqual(page.mode_label.text(), "演练")
+        self.assertIn("保存失败", page.calibration_status.text())
+
+    def test_daily_card_queue_order_switch_mode_time_limit_and_lock(self):
+        from mhxy.qtui.role_strip import WindowState
+
+        w = self.window
+        w._apply_windows([WindowState(101, "测试甲", "ready", False, (1024, 768))], "")
+        w.select_all_button.click()
+        w.show_page("daily")
+        page = w.pages["daily"]
+        self.app.processEvents()
+
+        # 页面内不再显示旧底部启动栏与旧模式复选框
+        self.assertFalse(page.start_button.isVisible())
+        self.assertFalse(page.stop_button.isVisible())
+        self.assertEqual(len(page.step_cards), 4)
+        self.assertFalse(page.step_cards[0].up_button.isEnabled())
+        self.assertFalse(page.step_cards[-1].down_button.isEnabled())
+
+        # 上下调序并写盘
+        first_key = page.step_cards[0].task_key
+        second_key = page.step_cards[1].task_key
+        page.step_cards[0].down_button.click()
+        self.app.processEvents()
+        self.assertEqual(page.step_cards[0].task_key, second_key)
+        self.assertEqual(page.step_cards[1].task_key, first_key)
+        self.assertEqual(self.cfg["tasks"]["daily"]["steps"][0]["task"], second_key)
+
+        # 行内切换实战并联动顶栏与左侧状态灯
+        page.step_card_map["escort"].mode_seg.btn_live.click()
+        self.app.processEvents()
+        self.assertFalse(self.cfg["tasks"]["escort"]["dry_run"])
+        self.assertIn("将实战 1 项", w.cmd_reason.text())
+        self.assertIn("实跑 1", w.task_nav_items["daily"].sub_lbl.text())
+        self.assertIn("实战", w.task_nav_items["escort"].sub_lbl.text())
+
+        # 启用开关停用后计数归零
+        page.step_card_map["escort"].enable_switch.click()
+        self.app.processEvents()
+        self.assertFalse(page.step_card_map["escort"].enable_switch.isChecked())
+        self.assertIn("将实战执行 0 项", page.badge_exec.text())
+        self.assertIn("实跑 0", w.task_nav_items["daily"].sub_lbl.text())
+
+        # 整体时间上限保存
+        page.time_limit.setValue(45.5)
+        page.time_limit.editingFinished.emit()
+        self.assertEqual(self.cfg["tasks"]["daily"]["loop"]["time_limit_min"], 45.5)
+
+        # 模拟后台自检返回缺少条件，顶栏与左侧实时反映缺失项数
+        page._summary_generation = 9
+        page._last_summary_key = page._summary_cache_key()
+        page._apply_summary(
+            9,
+            [
+                {"task": "treasure_map", "enabled": True, "title": "宝图", "mode": "实战",
+                 "result": "缺少标定", "problems": ["背包列表区域未标定"]},
+                {"task": "escort", "enabled": False, "title": "运镖", "mode": "演练",
+                 "result": "已停用", "problems": []},
+                {"task": "secret_realm", "enabled": True, "title": "秘境降妖", "mode": "演练",
+                 "result": "演练将跳过", "problems": []},
+                {"task": "dungeon", "enabled": True, "title": "刷副本", "mode": "演练",
+                 "result": "演练将跳过", "problems": []},
+            ],
+            1,
+            "",
+        )
+        self.app.processEvents()
+        self.assertTrue(page.badge_missing.isVisible())
+        self.assertIn("缺少条件 1 项", page.badge_missing.text())
+        self.assertIn("缺 1", w.task_nav_items["daily"].sub_lbl.text())
+        self.assertIn("缺少条件 1 项", w.cmd_reason.text())
+
+        # 运行期锁定所有行内编辑控件
+        page._start_pending = True
+        page._set_editable(False)
+        for card in page.step_cards:
+            self.assertFalse(card.enable_switch.isEnabled())
+            self.assertFalse(card.mode_seg.isEnabled())
+            self.assertFalse(card.up_button.isEnabled())
+            self.assertFalse(card.down_button.isEnabled())
+            self.assertFalse(card.configure_button.isEnabled())
+        self.assertFalse(page.time_limit.isEnabled())
+        self.assertFalse(page.refresh_button.isEnabled())
+        page._start_pending = False
+        page._set_editable(True)
+
+    def test_activity_pages_cards_estimates_calibration_table_and_sync(self):
+        from mhxy.qtui.role_strip import WindowState
+
+        w = self.window
+        w._apply_windows([
+            WindowState(101, "测试甲", "ready", False, (1024, 768)),
+            WindowState(102, "测试乙", "ready", False, (1024, 768)),
+        ], "")
+        w.select_all_button.click()
+
+        # 宝图页：已有宝图开关、静止阈值与结构化标定自检表
+        w.show_page("treasure_map")
+        tm = w.pages["treasure_map"]
+        self.app.processEvents()
+        self.assertFalse(tm.skip_collect.isChecked())
+        tm.skip_collect.click()
+        self.assertTrue(self.cfg["tasks"]["treasure_map"]["skip_collect"])
+        tm.parameters["still_diff"].setValue(10.5)
+        tm.parameters["still_diff"].editingFinished.emit()
+        self.assertEqual(self.cfg["tasks"]["treasure_map"]["loop"]["still_diff"], 10.5)
+
+        tm._calibration_generation = 5
+        tm._apply_calibration(
+            5,
+            {
+                "text": "缺少标定",
+                "missing": 2,
+                "ok": False,
+                "problems": ["背包列表区域未标定"],
+                "rows": [
+                    {"label": "背包列表区域", "source_text": "专属标定", "source_tone": "info",
+                     "state_text": "缺少标定", "state_tone": "warn", "necessary": True},
+                    {"label": "背包打开标志", "source_text": "复用整理背包", "source_tone": "neutral",
+                     "state_text": "自动复用", "state_tone": "ok", "necessary": True},
+                    {"label": "活动列表区域", "source_text": "通用标定", "source_tone": "neutral",
+                     "state_text": "跳过领取免检", "state_tone": "neutral", "necessary": False},
+                ],
+            },
+            "",
+        )
+        self.app.processEvents()
+        self.assertEqual(tm.calibration_table.rowCount(), 3)
+        self.assertTrue(tm.calibration_problems.isVisible())
+        self.assertIn("缺标定", w.task_nav_items["treasure_map"].sub_lbl.text())
+        self.assertIn("缺少 2 项必要标定", w.cmd_reason.text())
+
+        # 运镖页：预计总轮次随选窗与每号次数实时联动
+        w.show_page("escort")
+        esc = w.pages["escort"]
+        self.app.processEvents()
+        self.assertIn("6 趟", esc.estimate_label.text())
+        esc.parameters["max_escorts"].setValue(5)
+        esc.parameters["max_escorts"].editingFinished.emit()
+        self.assertEqual(self.cfg["tasks"]["escort"]["loop"]["max_escorts"], 5)
+        self.assertIn("10 趟", esc.estimate_label.text())
+        w._toggle_window(102)
+        self.app.processEvents()
+        self.assertIn("5 趟", esc.estimate_label.text())
+
+        # 秘境降妖页：轮数、时间上限与单轮战斗超时保存，切实战立即同步一条龙跳过计数
+        w.show_page("secret_realm")
+        sr = w.pages["secret_realm"]
+        self.app.processEvents()
+        sr.parameters["max_runs"].setValue(2)
+        sr.parameters["max_runs"].editingFinished.emit()
+        sr.parameters["battle_timeout_sec"].setValue(900)
+        sr.parameters["battle_timeout_sec"].editingFinished.emit()
+        self.assertEqual(self.cfg["tasks"]["secret_realm"]["loop"]["max_runs"], 2)
+        self.assertEqual(self.cfg["tasks"]["secret_realm"]["loop"]["battle_timeout_sec"], 900)
+        w.cmd_mode_seg.btn_live.click()
+        self.app.processEvents()
+        self.assertIn("实跑 1 · 跳过 3", w.task_nav_items["daily"].sub_lbl.text())
+
+        # 切到一条龙与暗色主题不报错
+        w.show_page("daily")
+        w.theme_toggle_button.click()
+        self.app.processEvents()
+        self.assertIn("将实战执行 1 项", w.pages["daily"].badge_exec.text())
+        self.assertIn("演练自动跳过 3 项", w.pages["daily"].badge_skip.text())
 
 
 if __name__ == "__main__":

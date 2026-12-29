@@ -168,7 +168,7 @@ class QtFieldControlTests(unittest.TestCase):
             page = self.widget(SecretRealmPage())
             time = page.parameters["time_limit_min"]
             self.assertEqual(time.suffix(), " 分钟")
-            self.assertEqual(page.form.labelForField(time).text(), "时间上限")
+            self.assertEqual(page.parameter_labels["time_limit_min"].text(), "时间上限")
             self.assertEqual(page.parameters["battle_timeout_sec"].suffix(), " 秒")
             before = time.value()
             time.increase_button.click()

@@ -50,6 +50,7 @@ class TaskPage(QWidget):
     START_TEXT = "开始"
     LOG_BATCH_SIZE = 64
     POLL_INTERVAL_MS = 100
+    USE_V4_CARDS = False
 
     STATUS_NAMES = {
         "idle": "待机",
@@ -64,6 +65,7 @@ class TaskPage(QWidget):
     status_changed = Signal(str)
     start_requested = Signal()
     stop_requested = Signal()
+    readiness_changed = Signal()
 
     def __init__(self, cfg=None, task_name=None, task_factory=None, runtime=None,
                  parent=None, *, task_cls=None, runner_factory=None,
@@ -106,6 +108,53 @@ class TaskPage(QWidget):
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
+        if self.USE_V4_CARDS:
+            T.set_role(self, "v4page")
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(0)
+            self._legacy_chrome = QWidget(self)
+            legacy = QVBoxLayout(self._legacy_chrome)
+            legacy.setContentsMargins(0, 0, 0, 0)
+            self.title_label = QLabel(self.page_title, self._legacy_chrome)
+            self.mode_label = QLabel("演练", self._legacy_chrome)
+            self.status_label = QLabel("待机", self._legacy_chrome)
+            self.window_status = QLabel("窗口配置由任务页提供", self._legacy_chrome)
+            self.start_button = QPushButton(self.START_TEXT, self._legacy_chrome)
+            self.start_button.clicked.connect(self.toggle_run)
+            self.stop_button = QPushButton("停止", self._legacy_chrome)
+            self.stop_button.clicked.connect(self.stop)
+            for w in (self.title_label, self.mode_label, self.status_label,
+                      self.window_status, self.start_button, self.stop_button):
+                legacy.addWidget(w)
+            self._legacy_chrome.hide()
+            layout.addWidget(self._legacy_chrome)
+
+            self.body_scroll = QScrollArea(self)
+            self.body_scroll.setWidgetResizable(True)
+            self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.body = QWidget(self.body_scroll)
+            self.body.setObjectName("v4PageBody")
+            body_layout = QVBoxLayout(self.body)
+            body_layout.setContentsMargins(12, 12, 12, 16)
+            body_layout.setSpacing(12)
+            body_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+            self.form = QFormLayout()
+            self.content_layout = QVBoxLayout()
+            self.content_layout.setContentsMargins(0, 0, 0, 0)
+            self.content_layout.setSpacing(12)
+            body_layout.addLayout(self.content_layout, 1)
+            self.body_scroll.setWidget(self.body)
+            layout.addWidget(self.body_scroll, 1)
+
+            self.log_panel = LogPanel(self, collapsed=True)
+            self.log_panel.hide()
+            layout.addWidget(self.log_panel)
+            self.run_button = self.start_button
+            self.log = self.log_panel
+            self.stop_button.setEnabled(False)
+            self.stop_button.hide()
+            return
+
         layout.setContentsMargins(T.SPACE_LG, 20, T.SPACE_LG, 20)
         layout.setSpacing(T.SPACE_MD)
 

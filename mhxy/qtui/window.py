@@ -655,6 +655,11 @@ class MainWindow(QMainWindow):
         return cfg_mod.task_dry_run(self.cfg, namespace)
 
     def _daily_summary_counts(self):
+        daily_page = self.pages.get("daily")
+        if daily_page is not None and hasattr(daily_page, "daily_counts"):
+            counts = daily_page.daily_counts()
+            if counts is not None:
+                return counts
         tasks_cfg = self.cfg.get("tasks") if isinstance(self.cfg, dict) else None
         daily_cfg = tasks_cfg.get("daily") if isinstance(tasks_cfg, dict) else None
         raw_steps = (daily_cfg.get("steps") if isinstance(daily_cfg, dict) and "steps" in daily_cfg
@@ -669,7 +674,21 @@ class MainWindow(QMainWindow):
                 skip_n += 1
             else:
                 exec_n += 1
-        return exec_n, skip_n
+        return exec_n, skip_n, 0
+
+    def _page_missing_calibration(self, key: str) -> int:
+        page = self.pages.get(key)
+        if page is None or not hasattr(page, "calibration_readiness"):
+            return 0
+        info = page.calibration_readiness()
+        if info is None:
+            return 0
+        missing, _ok = info
+        return max(0, int(missing or 0))
+
+    def _on_page_readiness_changed(self):
+        self._last_cmd_state = None
+        self._update_strip()
 
     def _task_readiness(self, key: str, sel_cnt: int, has_error: bool, cap_in: bool):
         if has_error:
@@ -692,17 +711,27 @@ class MainWindow(QMainWindow):
             if key == running_key:
                 sub, tone = "运行中", "live"
             elif key == "daily":
-                ex, sk = self._daily_summary_counts()
-                sub = f"实跑 {ex} · 跳过 {sk}"
-                tone = "err" if (not sel_cnt or has_error) else ("live" if ex > 0 else "warn")
+                ex, sk, miss = self._daily_summary_counts()
+                if not sel_cnt or has_error:
+                    sub, tone = f"实跑 {ex} · 跳过 {sk}", "err"
+                elif miss > 0:
+                    sub, tone = f"实跑 {ex} · 缺 {miss}", "warn"
+                else:
+                    sub = f"实跑 {ex} · 跳过 {sk}"
+                    tone = "live" if ex > 0 else "warn"
             else:
                 ok, badge, rt, _ = self._task_readiness(key, sel_cnt, has_error, cap_in)
                 if not ok:
                     sub, tone = badge, rt
                 else:
                     is_dry = self._task_is_dry(key)
-                    sub = "演练安全态" if is_dry else "实战就绪"
-                    tone = "warn" if is_dry else "live"
+                    missing = self._page_missing_calibration(key)
+                    if missing > 0:
+                        sub = f"{'演练' if is_dry else '实战'} · 缺标定"
+                        tone = "warn"
+                    else:
+                        sub = "演练安全态" if is_dry else "实战就绪"
+                        tone = "warn" if is_dry else "live"
             item.update_view(self.current_page == key, sub, tone, locked, p, theme)
 
     def _refresh_cmd_bar(self, locked: bool):
@@ -722,17 +751,26 @@ class MainWindow(QMainWindow):
 
         if is_runnable:
             if key == "daily":
-                ex, sk = self._daily_summary_counts()
+                ex, sk, miss = self._daily_summary_counts()
                 is_dry = ex == 0
                 ok, badge, tone, reason = self._task_readiness(key, sel_cnt, has_error, cap_in)
                 if ok:
                     reason = f"已选 {sel_cnt} 号 · 将实战 {ex} 项 · 演练跳过 {sk} 项"
+                    if miss > 0:
+                        badge, tone = f"缺少 {miss} 项条件", "warn"
+                        reason += f" · 缺少条件 {miss} 项"
             else:
                 is_dry = self._task_is_dry(key)
                 ok, badge, tone, reason = self._task_readiness(key, sel_cnt, has_error, cap_in)
                 if ok:
+                    missing = self._page_missing_calibration(key)
                     scope = "整理背包 · " if key == "general" else ""
-                    reason = f"{scope}已锁定 {sel_cnt} 个执行角色 · {'仅识别不发送真实输入' if is_dry else '真实操作游戏窗口'}"
+                    mode_desc = "仅识别不发送真实输入" if is_dry else "真实操作游戏窗口"
+                    if missing > 0:
+                        badge, tone = f"缺少 {missing} 项标定", "warn"
+                        reason = f"{scope}缺少 {missing} 项必要标定 · 当前为{'演练' if is_dry else '实战'}模式（{mode_desc}）"
+                    else:
+                        reason = f"{scope}已锁定 {sel_cnt} 个执行角色 · {mode_desc}"
         else:
             is_dry, ok, badge, tone = True, True, "", "neutral"
             reason = self.PAGE_DESCS.get(key, "")
@@ -861,7 +899,6 @@ class MainWindow(QMainWindow):
             self._last_cmd_state = None
             self._last_selection_sync = None
             self._last_pump_sig = None
-            self._update_strip()
             for page in self._task_pages():
                 if (not page._start_pending and not page._runtime_running()
                         and not getattr(page, "_capturing", False) and getattr(page, "_editor", None) is None):
@@ -870,6 +907,7 @@ class MainWindow(QMainWindow):
                         page.update_windows(self.window_states)
                     if hasattr(page, "refresh_config"):
                         page.refresh_config()
+            self._update_strip()
         finally:
             self._syncing_config = False
 
@@ -1034,6 +1072,8 @@ class MainWindow(QMainWindow):
     def _manage_task_page(self, page):
         # 独立页面仍可使用原日志面板；嵌入主窗口时只显示一个全局抽屉。
         page.start_requested.connect(lambda: self._task_starting(page))
+        if hasattr(page, "readiness_changed"):
+            page.readiness_changed.connect(self._on_page_readiness_changed)
         page.log_consumption_paused = True
         page.log_panel.hide()
         page.log_panel.message_added.connect(self.log_panel.append)
@@ -1294,6 +1334,11 @@ class MainWindow(QMainWindow):
             if not page._start_pending and not page._runtime_running():
                 page.cfg = copy.deepcopy(self.cfg)
             page.update_windows(self.window_states, error)
+        daily = self.pages.get("daily")
+        if daily is not None and hasattr(daily, "update_windows"):
+            if not daily._start_pending and not daily._runtime_running():
+                daily.cfg = copy.deepcopy(self.cfg)
+            daily.update_windows(self.window_states, error)
         if self._rescan_after_action:
             self._rescan_after_action = False
             self.refresh_windows()

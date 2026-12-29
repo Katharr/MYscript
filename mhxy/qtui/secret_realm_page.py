@@ -9,10 +9,11 @@ class SecretRealmPage(_ActivityPage):
     TITLE = "秘境降妖"
     LOG_SOURCE = "秘境"
     START_TEXT = "开始秘境"
+    CALIB_CARD_TITLE = "秘境标定自检清单"
     TASK_CLASS = SecretRealmTask
     REQUIRED_TEMPLATES = tuple(_REQUIRED_FLAGS)
     PARAMETERS = (
-        ("max_runs", "每号秘境轮数", 1, 1, True),
-        ("time_limit_min", "时间上限（分钟，0 = 不限）", 45, 0, False),
-        ("battle_timeout_sec", "单轮战斗时限（秒）", 1800, 1, False),
+        ("max_runs", "每号秘境轮数", "每个选中角色连续挑战的秘境轮数", 1, 1, True, " 轮"),
+        ("time_limit_min", "时间上限", "秘境整体运行上限，0 = 不限", 45, 0, False, " 分钟"),
+        ("battle_timeout_sec", "单轮战斗超时上限", "防止关卡灭队或卡死导致无限等待", 1800, 1, False, " 秒"),
     )

@@ -1,30 +1,31 @@
-"""活动任务共用的 Qt 布局和宝图页；运行仍交给原 TaskPage / 任务类。"""
+"""活动任务共用的 UI 4.0 卡片化布局和宝图页；运行仍交给原 TaskPage / 任务类。"""
 
 import copy
 import threading
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QLabel, QPushButton, QTextBrowser,
-    QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..core import config as cfg_mod
-from ..core import calibration
-from ..core import vision
+from ..core import calibration, config as cfg_mod, vision
 from ..core.context import TaskContext
 from ..core.input_session import InputSession
 from ..tasks.treasure_map import TreasureMapTask
-from . import theme as T
 from .task_page import TaskPage
-from .widgets import DoubleSpinBox as QDoubleSpinBox, SpinBox as QSpinBox, FlowLayout, set_window_summary
+from .widgets import (
+    Card, CheckTable, DoubleSpinBox as QDoubleSpinBox, SpinBox as QSpinBox,
+    ToggleSwitch, field_row, make_badge,
+)
 
 
 class _ActivityPage(TaskPage):
     """仅复用 UI，不合并任务配置、识别或状态机。"""
 
     TASK_CLASS = None
-    # (字段, 标签, 默认值, 最小值, 是否整数)。识别参数没有编辑时不回写。
+    USE_V4_CARDS = True
+    CALIB_CARD_TITLE = "标定继承与自检清单"
+    # (字段, 标题, 说明, 默认值, 最小值, 是否整数, 后缀)。识别参数没有编辑时不回写。
     PARAMETERS = ()
     REQUIRED_TEMPLATES = ()
     config_changed = Signal(object)
@@ -33,6 +34,8 @@ class _ActivityPage(TaskPage):
     def __init__(self, *args, **kwargs):
         self._calibration_generation = 0
         self._calibration_text = "正在检查标定…"
+        self._calibration_missing = None
+        self._calibration_ok = False
         self._calibration_dialog = None
         self._window_snapshot = None
         self._last_calib_key = None
@@ -41,97 +44,159 @@ class _ActivityPage(TaskPage):
         super().__init__(*args, **kwargs)
         self.start_requested.connect(lambda: self._set_editable(False))
 
+    def _build_calib_header(self, card: Card):
+        """子类可覆写，在标定卡片顶部插入额外摘要横幅。"""
+        return None
+
     def _build_ui(self):
         super()._build_ui()
         self.calibration_ready.connect(self._apply_calibration, Qt.ConnectionType.QueuedConnection)
-        self.live_mode = QCheckBox("实战模式", self)
-        self.live_mode.setToolTip("关闭时只识别自检，不发送游戏输入")
-        self.live_mode.toggled.connect(self._save_edits)
-        self.add_control("运行模式", self.live_mode)
+
+        # ---- 卡片 1：执行参数 ----
+        param_card = Card(f"{self.TITLE} · 执行参数", self.TASK_NAME, parent=self)
         self.skip_collect = None
+        rows = []
         if self.TASK_NAME == "treasure_map":
-            self.skip_collect = QCheckBox("已有宝图", self)
-            self.skip_collect.setToolTip("跳过领取，直接开背包挖图")
-            self.skip_collect.toggled.connect(self._save_edits)
-            self.add_control("宝图来源", self.skip_collect)
+            self.skip_collect = ToggleSwitch(False, param_card)
+            self.skip_collect.setToolTip("跳过找店小二领图，直接开背包挖图")
+            self.skip_collect.toggled.connect(self._on_skip_collect_toggled)
+            rows.append(("已有宝图（跳过领取）", "开启后跳过找店小二领图，直接开背包挖图", self.skip_collect))
         self.parameters = {}
+        self.parameter_labels = {}
         self._parameter_values = {}
-        for key, label, default, minimum, integer in self.PARAMETERS:
-            control = QSpinBox(self) if integer else QDoubleSpinBox(self)
+        for key, title, desc, default, minimum, integer, suffix in self.PARAMETERS:
+            control = QSpinBox(param_card) if integer else QDoubleSpinBox(param_card)
             control.setRange(minimum, 2147483647 if integer else 999999999)
             if not integer:
                 control.setDecimals(1)
+            if suffix:
+                control.setSuffix(suffix)
             if key == "time_limit_min":
-                control.setSuffix(" 分钟")
                 control.setSpecialValueText("不限")
-            elif key.endswith("_sec"):
-                control.setSuffix(" 秒")
-            control.setToolTip(label)
+            control.setToolTip(desc or title)
             control.setKeyboardTracking(False)
             control.editingFinished.connect(self._save_edits)
             self.parameters[key] = control
-            self.add_control(label.partition("（")[0], control)
+            rows.append((key, title, desc, control))
 
-        body = QWidget(self)
-        body.setObjectName("activityBody")
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        card = QFrame(body)
-        card.setObjectName("activityCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setSpacing(T.SPACE_SM)
-        card_layout.addWidget(QLabel("标定与运行条件", card))
-        tools = FlowLayout()
-        self.calibration_button = QPushButton("标定区域与模板", card)
+        for idx, item in enumerate(rows):
+            is_last = idx == len(rows) - 1
+            if len(item) == 3:
+                title, desc, widget = item
+                param_card.body.addWidget(field_row(title, desc, widget, with_divider=not is_last))
+            else:
+                key, title, desc, widget = item
+                row = field_row(title, desc, widget, with_divider=not is_last)
+                self.parameter_labels[key] = row.title_label
+                param_card.body.addWidget(row)
+        self.content_layout.addWidget(param_card)
+
+        # ---- 卡片 2：标定继承与自检清单 ----
+        actions_host = QWidget(self)
+        actions_host.setObjectName("cleanHost")
+        actions = QHBoxLayout(actions_host)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(6)
+        self.calibration_button = QPushButton("标定区域与模板", actions_host)
+        self.calibration_button.setProperty("role", "rowAction")
         self.calibration_button.clicked.connect(self._open_calibration)
-        tools.addWidget(self.calibration_button)
-        self.refresh_button = QPushButton("刷新配置", card)
-        self.refresh_button.clicked.connect(lambda: (setattr(self, "_last_calib_key", None), setattr(self, "_last_show_key", None), self.refresh_config()))
-        tools.addWidget(self.refresh_button)
-        card_layout.addLayout(tools)
-        self.calibration_status = QLabel("正在检查标定…", card)
+        self.refresh_button = QPushButton("刷新自检", actions_host)
+        self.refresh_button.setProperty("role", "rowAction")
+        self.refresh_button.setToolTip("重新读取配置并在后台检查标定与启动条件")
+        self.refresh_button.clicked.connect(self._force_refresh)
+        actions.addWidget(self.calibration_button)
+        actions.addWidget(self.refresh_button)
+
+        calib_card = Card(self.CALIB_CARD_TITLE, "calibration", extra_widget=actions_host, parent=self)
+        self._build_calib_header(calib_card)
+
+        self.calibration_status = QLabel("正在检查标定…", calib_card)
+        self.calibration_status.setObjectName("fieldDesc")
         self.calibration_status.setWordWrap(True)
         self.calibration_status.setTextFormat(Qt.TextFormat.PlainText)
-        card_layout.addWidget(self.calibration_status)
-        self.calibration_details = QTextBrowser(card)
-        self.calibration_details.setMinimumHeight(80)
-        self.calibration_details.setMaximumHeight(160)
-        card_layout.addWidget(self.calibration_details)
-        body_layout.addWidget(card)
-        body_layout.addStretch()
-        self.content_layout.addWidget(body, 1)
+        calib_card.body.addWidget(self.calibration_status)
+
+        self.calibration_table = CheckTable(["检查项", "来源", "状态"], calib_card)
+        calib_card.body.addWidget(self.calibration_table)
+
+        self.calibration_problems = QFrame(calib_card)
+        self.calibration_problems.setObjectName("infoBanner")
+        self.calibration_problems.setProperty("tone", "warn")
+        pb_lay = QVBoxLayout(self.calibration_problems)
+        pb_lay.setContentsMargins(12, 8, 12, 8)
+        self.calibration_problems_label = QLabel("", self.calibration_problems)
+        self.calibration_problems_label.setObjectName("infoBannerText")
+        self.calibration_problems_label.setProperty("tone", "warn")
+        self.calibration_problems_label.setWordWrap(True)
+        self.calibration_problems_label.setTextFormat(Qt.TextFormat.PlainText)
+        pb_lay.addWidget(self.calibration_problems_label)
+        self.calibration_problems.hide()
+        calib_card.body.addWidget(self.calibration_problems)
+
+        self.content_layout.addWidget(calib_card)
+        self.content_layout.addStretch(1)
+
+    def _force_refresh(self):
+        self._last_calib_key = None
+        self._last_show_key = None
+        self.refresh_config()
+
+    def _on_skip_collect_toggled(self, checked: bool):
+        if not self._save_edits():
+            old = bool(cfg_mod.task_config(self.cfg, self.TASK_NAME).get("skip_collect", False))
+            self.skip_collect.blockSignals(True)
+            self.skip_collect.setChecked(old)
+            self.skip_collect.blockSignals(False)
+
+    def _on_config_updated(self):
+        """供子类在刷新配置、保存参数或更新窗口后刷新摘要。"""
+        return None
+
+    def calibration_readiness(self):
+        """返回 (缺少必要标定数, 启动检查是否通过)，尚未检查完成或失败时返回 None。"""
+        if self._calibration_missing is None:
+            return None
+        return (self._calibration_missing, self._calibration_ok)
 
     def refresh_config(self):
         if self._start_pending or self._runtime_running():
             return self.cfg
         super().refresh_config()
         tc = cfg_mod.task_config(self.cfg, self.TASK_NAME)
-        self.live_mode.blockSignals(True)
-        self.live_mode.setChecked(not tc.get("dry_run", True))
-        self.live_mode.blockSignals(False)
         if self.skip_collect is not None:
             self.skip_collect.blockSignals(True)
             self.skip_collect.setChecked(bool(tc.get("skip_collect", False)))
             self.skip_collect.blockSignals(False)
-        for key, label, default, minimum, integer in self.PARAMETERS:
+        for key, _title, _desc, default, _minimum, _integer, _suffix in self.PARAMETERS:
             control = self.parameters[key]
+            control.blockSignals(True)
             control.setValue(tc.get("loop", {}).get(key, default))
+            control.blockSignals(False)
             self._parameter_values[key] = control.value()
         if self._window_snapshot is not None:
             self.update_windows(*self._window_snapshot)
+        self._on_config_updated()
         self._request_calibration()
         return self.cfg
 
-    def _save_edits(self, *args):
+    def set_dry_run(self, is_dry: bool) -> None:
+        """供置顶控制栏统一同步演练/实战模式；沿用原子保存与失败回滚。"""
+        if (self._start_pending or self._runtime_running()
+                or getattr(self, "_calibration_dialog", None) is not None):
+            return
+        self._save_edits(dry_run=bool(is_dry))
+
+    def _save_edits(self, *args, dry_run=None):
         if self._start_pending or self._runtime_running():
             return False
         try:
             # 只覆盖用户在本页修改的字段；保留其它页面刚保存的标定和参数。
             cfg = cfg_mod.load_config()
             tc = cfg_mod.task_config(cfg, self.TASK_NAME)
-            tc["dry_run"] = not self.live_mode.isChecked()
+            if dry_run is not None:
+                tc["dry_run"] = bool(dry_run)
             if self.skip_collect is not None:
-                tc["skip_collect"] = self.skip_collect.isChecked()
+                tc["skip_collect"] = bool(self.skip_collect.isChecked())
             loop = tc.setdefault("loop", {})
             for key, control in self.parameters.items():
                 if control.value() != self._parameter_values[key]:
@@ -143,9 +208,10 @@ class _ActivityPage(TaskPage):
             return False
         self.cfg = cfg
         self._parameter_values = {key: control.value() for key, control in self.parameters.items()}
-        self.mode_label.setText("演练" if tc["dry_run"] else "实战")
+        self.mode_label.setText("演练" if tc.get("dry_run", True) else "实战")
+        self._on_config_updated()
         self.config_changed.emit(cfg)
-        self._request_calibration()
+        self._request_calibration(force=True)
         return True
 
     def _required_assets(self, tc):
@@ -179,6 +245,7 @@ class _ActivityPage(TaskPage):
         cfg, signal, task_cls = copy.deepcopy(self.cfg), self.calibration_ready, self.TASK_CLASS
         tc = calibration.effective_task_config(cfg, self.TASK_NAME)
         need_regions, need_templates = self._required_assets(tc)
+        skip_collect = self.TASK_NAME == "treasure_map" and bool(tc.get("skip_collect", False))
         self.calibration_status.setText("正在后台检查标定与运行条件…")
 
         def work():
@@ -188,7 +255,7 @@ class _ActivityPage(TaskPage):
                 ctx = TaskContext(cfg, stop_event=cancel, input_session=session)
                 with session.activate(preflight=True):
                     ok, problems = task_cls().preflight(ctx)
-                    lines, missing = [], 0
+                    lines, rows, missing = [], [], 0
                     for kind, required in (("regions", need_regions), ("templates", need_templates)):
                         for entry in task_cls.CALIBRATION[kind]:
                             key, label = entry[:2]
@@ -200,18 +267,63 @@ class _ActivityPage(TaskPage):
                             if reused_bag:
                                 present = True
                             necessary = key in required
+                            skipped_by_flag = (skip_collect and not necessary and key in (
+                                "activity_list", "flag_treasure_entry", "flag_join", "flag_tingting"
+                            ))
                             missing += int(necessary and not present)
-                            state = "已标定" if present else (
-                                "缺少标定" if necessary else "整窗检测" if key == "scene" else "可选 / 未使用")
                             if reused_bag:
+                                source_text, source_tone = "复用整理背包", "neutral"
+                                state_text, state_tone = "自动复用", "ok"
                                 state = "已复用整理背包标定"
+                            elif skipped_by_flag:
+                                source_text = "通用标定" if calibration.supports_common(self.TASK_NAME, kind, key) else "专属标定"
+                                source_tone = "neutral" if source_text == "通用标定" else "info"
+                                state_text, state_tone = "跳过领取免检", "neutral"
+                                state = "跳过领取免检"
                             elif present:
                                 source = calibration.resolve_item(cfg, self.TASK_NAME, kind, key)["source"]
-                                state += " · 通用" if source == "common" else " · 本活动"
+                                is_common = source == "common"
+                                source_text = "通用标定" if is_common else "专属标定"
+                                source_tone = "neutral" if is_common else "info"
+                                state_text, state_tone = ("已继承通用" if is_common else "已标定"), "ok"
+                                state = "已标定" + (" · 通用" if is_common else " · 本活动")
+                            elif necessary:
+                                source = calibration.resolve_item(cfg, self.TASK_NAME, kind, key)["canonical_key"]
+                                source_text = "通用标定" if source else "专属标定"
+                                source_tone = "neutral" if source else "info"
+                                state_text, state_tone = "缺少标定", "warn"
+                                state = "缺少标定"
+                            elif key == "scene":
+                                source_text, source_tone = "整窗检测", "neutral"
+                                state_text, state_tone = "整窗检测", "ok"
+                                state = "整窗检测"
+                            else:
+                                source = calibration.resolve_item(cfg, self.TASK_NAME, kind, key)["canonical_key"]
+                                source_text = "通用标定" if source else "专属标定"
+                                source_tone = "neutral" if source else "info"
+                                state_text, state_tone = "可选 / 未标", "neutral"
+                                state = "可选 / 未使用"
+
+                            rows.append({
+                                "label": label,
+                                "source_text": source_text,
+                                "source_tone": source_tone,
+                                "state_text": state_text,
+                                "state_tone": state_tone,
+                                "necessary": necessary,
+                                "value": value or "",
+                            })
                             lines.append(f"{'必需' if necessary else '可选'} · {label}：{state}"
                                          + (f"\n  {value}" if value else ""))
-                    lines.extend(["", "启动检查：" + ("通过" if ok else "未通过"), *problems])
-                    result = {"text": "\n".join(lines), "missing": missing, "ok": ok}
+                    problem_list = [str(p) for p in (problems or []) if p]
+                    lines.extend(["", "启动检查：" + ("通过" if ok else "未通过"), *problem_list])
+                    result = {
+                        "text": "\n".join(lines),
+                        "missing": missing,
+                        "ok": ok,
+                        "rows": rows,
+                        "problems": problem_list,
+                    }
                 error = ""
             except Exception as exc:
                 result, error = {}, str(exc)
@@ -228,18 +340,52 @@ class _ActivityPage(TaskPage):
             return
         self._calibration_text = error or result["text"]
         if error:
+            self._calibration_missing = None
+            self._calibration_ok = False
             summary = "检查失败：" + error
-        elif result["missing"]:
-            summary = f"缺少 {result['missing']} 项必要标定；请查看清单。"
+            self.calibration_table.set_rows([])
+            self.calibration_problems_label.setText(error)
+            self.calibration_problems.show()
         else:
-            summary = "必要标定齐全；" + ("启动检查通过。" if result["ok"] else "仍有启动条件未满足。")
+            missing = int(result["missing"])
+            ok = bool(result["ok"])
+            self._calibration_missing = missing
+            self._calibration_ok = ok
+            if missing:
+                summary = f"缺少 {missing} 项必要标定；请点击「标定区域与模板」补齐。"
+            else:
+                summary = "必要标定齐全；" + ("启动检查通过。" if ok else "仍有启动条件未满足。")
+            table_rows = []
+            for item in result.get("rows", []):
+                prefix = "" if item.get("necessary") else "（可选）"
+                table_rows.append([
+                    prefix + str(item["label"]),
+                    make_badge(item["source_text"], item["source_tone"]),
+                    make_badge(item["state_text"], item["state_tone"]),
+                ])
+            self.calibration_table.set_rows(table_rows)
+            problems = result.get("problems") or []
+            if problems and not ok:
+                self.calibration_problems_label.setText("；".join(problems))
+                self.calibration_problems.show()
+            else:
+                self.calibration_problems.hide()
         self.calibration_status.setText(summary)
-        self.calibration_details.setPlainText(self._calibration_text)
+        self.readiness_changed.emit()
 
     def _open_calibration(self, *args):
         from .calibration_dialog import open_calibration
 
         open_calibration(self)
+
+    def _selected_window_count(self):
+        if self._window_snapshot is None:
+            return 0
+        from .role_window_page import target_indices
+
+        states, _error = self._window_snapshot
+        indices = target_indices(self.cfg.get("targets") or {}, len(states), apply_limit=True, states=states)
+        return sum(1 for i in indices if states[i].status != "failed")
 
     def update_windows(self, states, error=""):
         from .role_window_page import target_indices
@@ -247,7 +393,9 @@ class _ActivityPage(TaskPage):
         self._window_snapshot = (states, error)
         indices = target_indices(self.cfg.get("targets") or {}, len(states), apply_limit=True, states=states)
         labels = [states[i].label for i in indices if states[i].status != "failed"]
+        from .widgets import set_window_summary
         set_window_summary(self.window_status, labels, error)
+        self._on_config_updated()
 
     def toggle_run(self):
         if self._start_pending or self._runtime_running():
@@ -258,7 +406,7 @@ class _ActivityPage(TaskPage):
     start = toggle_run
 
     def _set_editable(self, editable):
-        for widget in (self.live_mode, self.skip_collect, self.refresh_button, *self.parameters.values()):
+        for widget in (self.skip_collect, self.calibration_button, self.refresh_button, *self.parameters.values()):
             if widget is not None:
                 widget.setEnabled(editable)
 
@@ -289,8 +437,8 @@ class TreasureMapPage(_ActivityPage):
     START_TEXT = "开始刷宝图"
     TASK_CLASS = TreasureMapTask
     PARAMETERS = (
-        ("time_limit_min", "时间上限（分钟，0 = 不限）", 30, 0, False),
-        ("still_diff", "静止判定阈值（收集 / 挖宝完成）", 8.0, 0.5, False),
+        ("time_limit_min", "时间上限", "达到时长后安全收尾退出，0 = 不限时", 30, 0, False, " 分钟"),
+        ("still_diff", "画面静止判定阈值", "判定跑图到达与挖宝读条完成的帧差阈值", 8.0, 0.5, False, ""),
     )
 
     def _required_assets(self, tc):

@@ -3,9 +3,9 @@
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractSpinBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
+    QAbstractButton, QAbstractItemView, QAbstractSpinBox, QBoxLayout, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QPushButton, QSizePolicy,
-    QSpinBox, QTableView, QToolButton, QVBoxLayout, QWidget,
+    QSpinBox, QTableView, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import theme as T
@@ -404,26 +404,24 @@ class StatusDot(QWidget):
         p.end()
 
 
+def update_badge(lbl: QLabel, text: str, tone: str = "neutral") -> QLabel:
+    """更新圆角状态胶囊文案与语义色，随双主题 QSS 自动重绘。"""
+    valid_tone = tone if tone in ("ok", "warn", "err", "info", "neutral") else "neutral"
+    lbl.setText(text)
+    if lbl.property("role") != "badge" or lbl.property("badgeTone") != valid_tone:
+        lbl.setProperty("role", "badge")
+        lbl.setProperty("badgeTone", valid_tone)
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
+        lbl.update()
+    return lbl
+
+
 def make_badge(text: str, tone: str = "neutral", pal: dict | None = None) -> QLabel:
     """圆角状态胶囊标签。"""
-    p = pal if pal is not None else T.current_palette()
     lbl = QLabel(text)
-    if tone == "ok":
-        bg, fg, bd = p["OK_BG"], p["OK_FG"], p["OK_BD"]
-    elif tone == "warn":
-        bg, fg, bd = p["WARN_BG"], p["WARN_FG"], p["WARN_BD"]
-    elif tone == "err":
-        bg, fg, bd = p["ERR_BG"], p["ERR_FG"], p["ERR_BD"]
-    elif tone == "info":
-        bg, fg, bd = p["ACCENT_SOFT"], p["ACCENT"], p["ACCENT_BORDER"]
-    else:
-        bg, fg, bd = p["BG_CHIP"], p["TEXT_DIM"], p["DIVIDER"]
-    lbl.setStyleSheet(
-        f"background:{bg}; color:{fg}; border:1px solid {bd}; "
-        f"border-radius:10px; padding:2px 8px; font-size:12px; font-weight:600;"
-    )
     lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-    return lbl
+    return update_badge(lbl, text, tone)
 
 
 class ModeSegment(QFrame):
@@ -453,6 +451,10 @@ class ModeSegment(QFrame):
         lay.addWidget(self.btn_live)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.update_state(True, self._pal, True)
+        T.events().changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self):
+        self.update_state(self._is_dry, T.current_palette(), self.isEnabled())
 
     def _emit(self, dry: bool):
         if self.isEnabled() and dry != self._is_dry:
@@ -524,12 +526,14 @@ class RoleCheckBox(QWidget):
 
 
 class Card(QFrame):
-    """统一圆角卡片容器（标题条 + 内容体）。"""
+    """统一圆角卡片容器（标题条 + 内容体），窄窗下自动折行放置右上角操作区。"""
 
     def __init__(self, title: str, icon_name: str, pal: dict | None = None,
                  extra_widget: QWidget | None = None, parent=None):
         super().__init__(parent)
         p = pal if pal is not None else T.current_palette()
+        self._icon_name = icon_name
+        self._extra_widget = extra_widget
         self.setObjectName("protoCard")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         root = QVBoxLayout(self)
@@ -538,51 +542,156 @@ class Card(QFrame):
 
         hdr = QFrame(self)
         hdr.setObjectName("cardHdr")
-        hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(16, 11, 16, 11)
-        hl.setSpacing(8)
-        ico = QLabel(hdr)
-        ico.setPixmap(svg_pixmap(icon_name, p["ACCENT"], 16))
-        ico.setStyleSheet("border:none; background:transparent;")
-        ttl = QLabel(title, hdr)
-        ttl.setStyleSheet(f"color:{p['TEXT']}; font-size:13.5px; font-weight:700; border:none; background:transparent;")
-        hl.addWidget(ico)
-        hl.addWidget(ttl)
-        hl.addStretch()
+        self._hdr_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, hdr)
+        self._hdr_layout.setContentsMargins(14, 10, 14, 10)
+        self._hdr_layout.setSpacing(8)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        self._icon_label = QLabel(hdr)
+        self._icon_label.setPixmap(svg_pixmap(icon_name, p["ACCENT"], 16))
+        self._icon_label.setFixedSize(16, 16)
+        self._icon_label.setStyleSheet("border:none; background:transparent;")
+        self.title_label = QLabel(title, hdr)
+        self.title_label.setObjectName("cardTitle")
+        self.title_label.setWordWrap(True)
+        title_row.addWidget(self._icon_label)
+        title_row.addWidget(self.title_label, 1)
+        self._hdr_layout.addLayout(title_row, 1)
         if extra_widget is not None:
-            hl.addWidget(extra_widget)
+            extra_wrap = QHBoxLayout()
+            extra_wrap.setContentsMargins(0, 0, 0, 0)
+            extra_wrap.setSpacing(6)
+            extra_wrap.addWidget(extra_widget)
+            extra_wrap.addStretch(0)
+            self._extra_wrap = extra_wrap
+            self._hdr_layout.addLayout(extra_wrap, 0)
+        else:
+            self._extra_wrap = None
         root.addWidget(hdr)
 
         body_host = QWidget(self)
         body_host.setObjectName("cardBody")
         self.body = QVBoxLayout(body_host)
-        self.body.setContentsMargins(16, 14, 16, 14)
+        self.body.setContentsMargins(14, 12, 14, 12)
         self.body.setSpacing(10)
         root.addWidget(body_host)
+        T.events().changed.connect(self._on_theme_changed)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._extra_wrap is not None:
+            stacked = event.size().width() < 420
+            direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+            if self._hdr_layout.direction() != direction:
+                self._hdr_layout.setDirection(direction)
+
+    def _on_theme_changed(self):
+        self._icon_label.setPixmap(svg_pixmap(self._icon_name, T.current_palette()["ACCENT"], 16))
+
+
+class _FieldRow(QFrame):
+    """标准卡片内表单行；宽屏左右排布，窄窗自动折为上下排布。"""
+
+    def __init__(self, title: str, desc: str, control: QWidget, with_divider: bool = True, parent=None):
+        super().__init__(parent)
+        self.setObjectName("fieldRow")
+        self.setProperty("last", "false" if with_divider else "true")
+        self._layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self._layout.setContentsMargins(0, 6, 0, 10 if with_divider else 4)
+        self._layout.setSpacing(8)
+        left = QVBoxLayout()
+        left.setSpacing(2)
+        t = QLabel(title, self)
+        t.setObjectName("fieldTitle")
+        t.setWordWrap(True)
+        if hasattr(control, "setFocus"):
+            t.setBuddy(control)
+        if hasattr(control, "increase_button") and hasattr(control, "decrease_button"):
+            control.increase_button.setAccessibleName("增加" + title)
+            control.decrease_button.setAccessibleName("减少" + title)
+        d = QLabel(desc, self)
+        d.setObjectName("fieldDesc")
+        d.setWordWrap(True)
+        left.addWidget(t)
+        left.addWidget(d)
+        self._layout.addLayout(left, 1)
+        ctrl_wrap = QHBoxLayout()
+        ctrl_wrap.setContentsMargins(0, 0, 0, 0)
+        ctrl_wrap.addWidget(control)
+        ctrl_wrap.addStretch(0)
+        self._layout.addLayout(ctrl_wrap, 0)
+        self.title_label = t
+        self.desc_label = d
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        stacked = event.size().width() < 380
+        direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+        if self._layout.direction() != direction:
+            self._layout.setDirection(direction)
 
 
 def field_row(title: str, desc: str, control: QWidget,
               pal: dict | None = None, with_divider: bool = True) -> QFrame:
     """标准卡片内表单行（标题 + 说明 + 右侧控件）。"""
-    p = pal if pal is not None else T.current_palette()
-    row = QFrame()
-    row.setObjectName("fieldRow")
-    row.setProperty("last", "false" if with_divider else "true")
-    hl = QHBoxLayout(row)
-    hl.setContentsMargins(0, 6, 0, 10 if with_divider else 4)
-    hl.setSpacing(12)
-    left = QVBoxLayout()
-    left.setSpacing(2)
-    t = QLabel(title, row)
-    t.setStyleSheet(f"color:{p['TEXT']}; font-size:13px; font-weight:600; border:none; background:transparent;")
-    d = QLabel(desc, row)
-    d.setWordWrap(True)
-    d.setStyleSheet(f"color:{p['TEXT_DIM']}; font-size:12px; border:none; background:transparent;")
-    left.addWidget(t)
-    left.addWidget(d)
-    hl.addLayout(left, 1)
-    hl.addWidget(control)
-    return row
+    return _FieldRow(title, desc, control, with_divider=with_divider)
+
+
+class CheckTable(QTableWidget):
+    """卡片内结构化自检表格：首列弹性伸展、无嵌套竖向滚动条。"""
+
+    ROW_HEIGHT = 38
+
+    def __init__(self, headers: list[str], parent=None):
+        super().__init__(0, len(headers), parent)
+        self.setObjectName("checkTable")
+        self.setHorizontalHeaderLabels(headers)
+        self.verticalHeader().hide()
+        self.verticalHeader().setDefaultSectionSize(self.ROW_HEIGHT)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setShowGrid(False)
+        self.setWordWrap(False)
+        self.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        header = self.horizontalHeader()
+        header.setMinimumSectionSize(64)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        if headers:
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            for col in range(1, len(headers)):
+                header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self._fit_height()
+
+    def _fit_height(self):
+        hdr_h = max(32, self.horizontalHeader().height() or 32)
+        total = hdr_h + max(1, self.rowCount()) * self.ROW_HEIGHT + 4
+        self.setMinimumHeight(total)
+        self.setMaximumHeight(total)
+
+    def set_rows(self, rows: list[list]) -> None:
+        self.setRowCount(len(rows))
+        for r_idx, row in enumerate(rows):
+            for c_idx, val in enumerate(row):
+                if isinstance(val, QWidget):
+                    wrap = QWidget(self)
+                    wrap.setObjectName("cellWrap")
+                    wl = QHBoxLayout(wrap)
+                    wl.setContentsMargins(6, 2, 6, 2)
+                    wl.addWidget(val)
+                    wl.addStretch()
+                    self.setCellWidget(r_idx, c_idx, wrap)
+                else:
+                    text = str(val)
+                    item = QTableWidgetItem(text)
+                    item.setToolTip(text)
+                    self.setItem(r_idx, c_idx, item)
+        self._fit_height()
 
 
 class TaskNavItem(QFrame):

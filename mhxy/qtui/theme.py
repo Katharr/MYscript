@@ -266,6 +266,35 @@ def _style_sheet(font_height):
     QFrame#taskNavItem[active="true"] {{ background: {p['BG_CARD']}; border: 1px solid {p['ACCENT_BORDER']}; }}
     QFrame#taskNavItem:hover {{ background: {p['BG_HOVER']}; }}
     QFrame#taskNavItem[active="true"]:hover {{ background: {p['BG_CARD']}; }}
+    QWidget[role="v4page"], QWidget#v4PageBody {{ background: {p['BG_APP']}; }}
+    QLabel#cardTitle {{ color: {p['TEXT']}; font-size: 13.5px; font-weight: 700; border: none; background: transparent; }}
+    QLabel#fieldTitle {{ color: {p['TEXT']}; font-size: 13px; font-weight: 600; border: none; background: transparent; }}
+    QLabel#fieldDesc {{ color: {p['TEXT_DIM']}; font-size: 12px; border: none; background: transparent; }}
+    QLabel[role="badge"] {{ border-radius: 10px; padding: 2px 8px; font-size: 12px; font-weight: 600; }}
+    QLabel[role="badge"][badgeTone="ok"] {{ background: {p['OK_BG']}; color: {p['OK_FG']}; border: 1px solid {p['OK_BD']}; }}
+    QLabel[role="badge"][badgeTone="warn"] {{ background: {p['WARN_BG']}; color: {p['WARN_FG']}; border: 1px solid {p['WARN_BD']}; }}
+    QLabel[role="badge"][badgeTone="err"] {{ background: {p['ERR_BG']}; color: {p['ERR_FG']}; border: 1px solid {p['ERR_BD']}; }}
+    QLabel[role="badge"][badgeTone="info"] {{ background: {p['ACCENT_SOFT']}; color: {p['ACCENT']}; border: 1px solid {p['ACCENT_BORDER']}; }}
+    QLabel[role="badge"][badgeTone="neutral"] {{ background: {p['BG_CHIP']}; color: {p['TEXT_DIM']}; border: 1px solid {p['DIVIDER']}; }}
+    QFrame#dailyRow {{ background: {p['BG_SUB']}; border: 1px solid {p['DIVIDER']}; border-radius: 9px; }}
+    QLabel#dailyNum {{ color: {p['TEXT_DIM']}; font-size: 12px; font-weight: 700; border: none; background: transparent; }}
+    QLabel#dailyRowTitle {{ color: {p['TEXT']}; font-size: 13px; font-weight: 700; border: none; background: transparent; }}
+    QLabel#dailyRowDetail {{ color: {p['TEXT_DIM']}; font-size: 12px; border: none; background: transparent; }}
+    QPushButton[role="orderBtn"] {{ min-height: 24px; padding: 0; border-radius: 6px; font-weight: 700; }}
+    QPushButton[role="rowAction"] {{ min-height: 24px; padding: 3px 9px; font-size: 12px; border-radius: 6px; }}
+    QFrame#infoBanner {{ background: {p['BG_SUB']}; border: 1px solid {p['DIVIDER']}; border-radius: 8px; }}
+    QFrame#infoBanner[tone="warn"] {{ background: {p['WARN_BG']}; border-color: {p['WARN_BD']}; }}
+    QFrame#infoBanner[tone="err"] {{ background: {p['ERR_BG']}; border-color: {p['ERR_BD']}; }}
+    QLabel#infoBannerText {{ color: {p['TEXT']}; font-size: 12px; border: none; background: transparent; }}
+    QLabel#infoBannerText[tone="warn"] {{ color: {p['WARN_FG']}; }}
+    QLabel#infoBannerText[tone="err"] {{ color: {p['ERR_FG']}; }}
+    QTableWidget#checkTable {{
+        background: {p['BG_CARD']}; color: {p['TEXT']};
+        border: 1px solid {p['DIVIDER']}; border-radius: 8px;
+        selection-background-color: {p['BG_HOVER']}; selection-color: {p['TEXT']};
+    }}
+    QTableWidget#checkTable::item {{ border-bottom: 1px solid {p['DIVIDER']}; padding: 4px 8px; }}
+    QWidget#cellWrap {{ background: transparent; border: none; }}
 
     QFrame#navigation, QWidget#navigationBody {{ background: {SIDEBAR}; }}
     QFrame#navigation {{ border-right: 1px solid {DIVIDER}; }}

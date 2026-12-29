@@ -1,14 +1,13 @@
-"""日常一条龙：配置串联顺序，后台复用子任务 preflight 显示本次计划。"""
+"""日常一条龙：UI 4.0 圆角卡片队列，后台复用子任务 preflight 显示本次计划。"""
 
 import copy
 import threading
 from types import SimpleNamespace
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal, Slot
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPushButton, QTextBrowser, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QWidget,
+    QBoxLayout, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from ..core import config as cfg_mod
@@ -16,83 +15,19 @@ from ..core.context import TaskContext
 from ..core.input_session import InputSession
 from ..tasks.daily import CHAINABLE, DailyTask
 from . import theme as T
-from .icons import line_icon
+from .icons import svg_pixmap
 from .task_page import TaskPage
-from .widgets import DoubleSpinBox as QDoubleSpinBox, FlowLayout
+from .widgets import (
+    Card, DoubleSpinBox as QDoubleSpinBox, FlowLayout, ModeSegment,
+    ToggleSwitch, clear_layout_widgets, make_badge, update_badge,
+)
 
-
-class _DailyRowDelegate(QStyledItemDelegate):
-    """保留原生选择、勾选与排序，仅把任务信息按列绘制。"""
-
-    ROW_ROLE = int(Qt.ItemDataRole.UserRole) + 1
-    mode_requested = Signal(int)
-    configure_requested = Signal(int)
-
-    @staticmethod
-    def action_rects(rect):
-        configure = QRect(rect.right() - 39, rect.y() + 14, 30, rect.height() - 28)
-        status = QRect(configure.left() - 108, rect.y(), 104, rect.height())
-        mode = QRect(status.left() - 76, rect.y() + 17, 68, rect.height() - 34)
-        return mode, status, configure
-
-    def editorEvent(self, event, model, option, index):
-        if event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
-            mode, _, configure = self.action_rects(option.rect)
-            if mode.contains(event.position().toPoint()):
-                self.mode_requested.emit(index.row())
-                return True
-            if configure.contains(event.position().toPoint()):
-                self.configure_requested.emit(index.row())
-                return True
-        return super().editorEvent(event, model, option, index)
-
-    def sizeHint(self, option, index):
-        return QSize(240, max(T.ROW_HEIGHT, option.fontMetrics.height() + 24))
-
-    def paint(self, painter, option, index):
-        row = index.data(self.ROW_ROLE)
-        if not row:
-            return super().paint(painter, option, index)
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        opt.text = ""
-        style = opt.widget.style()
-        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
-        opt.state &= ~QStyle.StateFlag.State_Selected
-        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
-        area = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, opt.widget).adjusted(8, 0, -8, 0)
-        mode, status, configure = self.action_rects(option.rect)
-        painter.save()
-        painter.setClipRect(option.rect)
-        painter.setPen(QColor(T.TEXT_DIM))
-        painter.drawText(QRect(area.x(), area.y(), 22, area.height()), Qt.AlignmentFlag.AlignVCenter, row[0])
-        key = index.data(Qt.ItemDataRole.UserRole)
-        badge = QRect(area.x() + 26, option.rect.y() + (option.rect.height() - 32) // 2, 32, 32)
-        painter.setPen(Qt.PenStyle.NoPen)
-        ink, fill = T.TASK_TONES.get(key, (T.ACCENT, T.ROLE_SELECTED))
-        painter.setBrush(QColor(fill))
-        painter.drawRoundedRect(badge, 5, 5)
-        line_icon(key, ink, 21).paint(painter, badge.adjusted(5, 5, -5, -5))
-        name_rect = QRect(badge.right() + 12, area.y(), max(24, mode.left() - badge.right() - 20), area.height())
-        painter.setPen(QColor(T.TEXT))
-        painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter,
-                         opt.fontMetrics.elidedText(row[1], Qt.TextElideMode.ElideRight, name_rect.width()))
-        painter.setPen(QColor(T.BORDER))
-        painter.setBrush(QColor(T.AUX_SURFACE))
-        painter.drawRoundedRect(mode, 4, 4)
-        painter.setPen(QColor(T.WARNING if row[2] == "实战" else T.TEXT_DIM))
-        painter.drawText(mode.adjusted(0, 0, -10, 0), Qt.AlignmentFlag.AlignCenter, row[2])
-        x, y = mode.right() - 12, mode.center().y()
-        painter.drawLine(x - 3, y - 1, x, y + 2)
-        painter.drawLine(x, y + 2, x + 3, y - 1)
-        painter.setPen(QColor(T.WARNING if row[3] in ("缺少标定", "未选窗口") else T.TEXT_DIM))
-        painter.drawText(status, Qt.AlignmentFlag.AlignCenter,
-                         opt.fontMetrics.elidedText(row[3], Qt.TextElideMode.ElideRight, status.width()))
-        line_icon("settings", T.ACCENT if selected else T.TEXT_DIM).paint(painter, configure.adjusted(5, 5, -5, -5))
-        if selected:
-            painter.setPen(QColor(T.ACCENT))
-            painter.drawLine(option.rect.left(), option.rect.top() + 12, option.rect.left(), option.rect.bottom() - 12)
-        painter.restore()
+_STEP_TITLES = {
+    "treasure_map": "宝图",
+    "escort": "运镖",
+    "secret_realm": "秘境降妖",
+    "dungeon": "刷副本",
+}
 
 
 def normalize_steps(stored):
@@ -131,7 +66,7 @@ def summarize_daily(ctx, steps):
             row.update(result="未选窗口" if not wins else "将执行" if ok else "缺少标定",
                        problems=list(problems or []))
             if not wins and not row["problems"]:
-                row["problems"] = ["没找到/没选中目标窗口，请先在「角色与窗口」中选择"]
+                row["problems"] = ["没找到/没选中目标窗口，请先在左侧编队中选择"]
         rows.append(row)
     return rows, len(wins)
 
@@ -148,11 +83,174 @@ class _PlannedDailyTask(DailyTask):
         return super().preflight(ctx)
 
 
+class _DailyStepCard(QFrame):
+    """日常一条龙队列中的单个圆角任务卡片行。"""
+
+    enable_toggled = Signal(str, bool)
+    mode_changed = Signal(str, bool)
+    move_requested = Signal(str, int)
+    configure_requested = Signal(str)
+
+    def __init__(self, task_key: str, enabled: bool, parent=None):
+        super().__init__(parent)
+        self.task_key = task_key
+        self._editable = True
+        self._is_first = False
+        self._is_last = False
+        self.setObjectName("dailyRow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        self._root = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self._root.setContentsMargins(10, 9, 10, 9)
+        self._root.setSpacing(8)
+
+        info_row = QHBoxLayout()
+        info_row.setContentsMargins(0, 0, 0, 0)
+        info_row.setSpacing(8)
+
+        self.num_label = QLabel("1", self)
+        self.num_label.setObjectName("dailyNum")
+        self.num_label.setFixedWidth(18)
+        self.num_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        info_row.addWidget(self.num_label)
+
+        self.enable_switch = ToggleSwitch(enabled, self)
+        self.enable_switch.setToolTip("启用或停用该串联步骤")
+        self.enable_switch.toggled.connect(self._on_enable_toggled)
+        info_row.addWidget(self.enable_switch)
+
+        self.icon_box = QLabel(self)
+        self.icon_box.setFixedSize(28, 28)
+        self.icon_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        info_row.addWidget(self.icon_box)
+
+        txt = QVBoxLayout()
+        txt.setContentsMargins(0, 0, 0, 0)
+        txt.setSpacing(2)
+        title_line = QHBoxLayout()
+        title_line.setContentsMargins(0, 0, 0, 0)
+        title_line.setSpacing(6)
+        self.title_label = QLabel(_STEP_TITLES.get(task_key, task_key), self)
+        self.title_label.setObjectName("dailyRowTitle")
+        self.status_badge = make_badge("检查中…", "neutral")
+        title_line.addWidget(self.title_label)
+        title_line.addWidget(self.status_badge)
+        title_line.addStretch()
+
+        self.detail_label = QLabel("", self)
+        self.detail_label.setObjectName("dailyRowDetail")
+        self.detail_label.setWordWrap(True)
+        self.detail_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        txt.addLayout(title_line)
+        txt.addWidget(self.detail_label)
+        info_row.addLayout(txt, 1)
+        self._root.addLayout(info_row, 1)
+
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(6)
+        self._actions_spacer = QWidget(self)
+        self._actions_spacer.setFixedWidth(0)
+        actions_row.addWidget(self._actions_spacer, 1)
+
+        self.mode_seg = ModeSegment(compact=True, parent=self)
+        self.mode_seg.btn_dry.setToolTip("演练模式：一条龙自动跳过该步骤")
+        self.mode_seg.btn_live.setToolTip("实战模式：允许一条龙实际执行该步骤")
+        self.mode_seg.mode_changed.connect(self._on_mode_changed)
+        actions_row.addWidget(self.mode_seg)
+
+        self.up_button = QPushButton("↑", self)
+        self.up_button.setProperty("role", "orderBtn")
+        self.up_button.setFixedSize(26, 26)
+        self.up_button.setToolTip("上移此步骤")
+        self.up_button.setAccessibleName(f"上移{_STEP_TITLES.get(task_key, task_key)}")
+        self.up_button.clicked.connect(self._on_move_up)
+
+        self.down_button = QPushButton("↓", self)
+        self.down_button.setProperty("role", "orderBtn")
+        self.down_button.setFixedSize(26, 26)
+        self.down_button.setToolTip("下移此步骤")
+        self.down_button.setAccessibleName(f"下移{_STEP_TITLES.get(task_key, task_key)}")
+        self.down_button.clicked.connect(self._on_move_down)
+
+        self.configure_button = QPushButton("参数", self)
+        self.configure_button.setProperty("role", "rowAction")
+        self.configure_button.setToolTip("跳转到该任务页调整参数与标定")
+        self.configure_button.setAccessibleName(f"打开{_STEP_TITLES.get(task_key, task_key)}参数页")
+        self.configure_button.clicked.connect(self._on_configure)
+
+        actions_row.addWidget(self.up_button)
+        actions_row.addWidget(self.down_button)
+        actions_row.addWidget(self.configure_button)
+        self._root.addLayout(actions_row, 0)
+
+        self._refresh_icon()
+        T.events().changed.connect(self._refresh_icon)
+
+    def _on_enable_toggled(self, checked: bool):
+        self.enable_toggled.emit(self.task_key, checked)
+
+    def _on_mode_changed(self, is_dry: bool):
+        self.mode_changed.emit(self.task_key, is_dry)
+
+    def _on_move_up(self):
+        self.move_requested.emit(self.task_key, -1)
+
+    def _on_move_down(self):
+        self.move_requested.emit(self.task_key, 1)
+
+    def _on_configure(self):
+        self.configure_requested.emit(self.task_key)
+
+    def _refresh_icon(self):
+        p = T.current_palette()
+        th = T.current_appearance()
+        ink, fill = T.TASK_ICON_TONES[th].get(self.task_key, (p["ACCENT"], p["ACCENT_SOFT"]))
+        self.icon_box.setPixmap(svg_pixmap(self.task_key, ink, 15))
+        self.icon_box.setStyleSheet(f"background:{fill}; border-radius:6px; border:none;")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        stacked = event.size().width() < 520
+        direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+        if self._root.direction() != direction:
+            self._root.setDirection(direction)
+            self._actions_spacer.setVisible(stacked)
+
+    def set_order_bounds(self, is_first: bool, is_last: bool):
+        self._is_first = is_first
+        self._is_last = is_last
+        self.up_button.setEnabled(self._editable and not is_first)
+        self.down_button.setEnabled(self._editable and not is_last)
+
+    def set_editable(self, editable: bool):
+        self._editable = bool(editable)
+        self.enable_switch.setEnabled(self._editable)
+        self.mode_seg.setEnabled(self._editable)
+        self.up_button.setEnabled(self._editable and not self._is_first)
+        self.down_button.setEnabled(self._editable and not self._is_last)
+        self.configure_button.setEnabled(self._editable)
+
+    def update_view(self, num_text: str, enabled: bool, title: str,
+                    is_dry: bool, status_text: str, tone: str, detail: str):
+        self.num_label.setText(num_text)
+        self.enable_switch.blockSignals(True)
+        self.enable_switch.setChecked(enabled)
+        self.enable_switch.blockSignals(False)
+        self.title_label.setText(title)
+        update_badge(self.status_badge, status_text, tone)
+        self.detail_label.setText(detail)
+        self.detail_label.setVisible(bool(detail))
+        self.mode_seg.update_state(is_dry, T.current_palette(), enabled=self._editable)
+        self.setToolTip("\n".join([title, detail] if detail else [title]))
+
+
 class DailyPage(TaskPage):
     TASK_NAME = "daily"
     TITLE = "日常一条龙"
     LOG_SOURCE = "一条龙"
     START_TEXT = "开始一条龙"
+    USE_V4_CARDS = True
     # 仅发送 Python 数据，所有控件操作都在主线程的 slot 中执行。
     summary_ready = Signal(int, object, int, str)
     config_changed = Signal(object)
@@ -161,7 +259,13 @@ class DailyPage(TaskPage):
         self._summary_generation = 0
         self._summary_rows = {}
         self._last_summary_key = None
+        self._last_applied_key = None
+        self._last_summary_counts = None
         self._last_show_key = None
+        self._window_snapshot = None
+        self._steps_data = []
+        self.step_cards = []
+        self.step_card_map = {}
         self.log_consumption_paused = False
         super().__init__(*args, **kwargs)
         self.start_requested.connect(lambda: self._set_editable(False))
@@ -169,71 +273,126 @@ class DailyPage(TaskPage):
     def _build_ui(self):
         super()._build_ui()
         self.summary_ready.connect(self._apply_summary, Qt.ConnectionType.QueuedConnection)
-        self.time_limit = QDoubleSpinBox(self)
+
+        self.refresh_button = QPushButton("刷新自检计划", self)
+        self.refresh_button.setToolTip("重新读取配置并在后台检查本次执行条件")
+        self.refresh_button.clicked.connect(self._force_refresh)
+
+        card = Card("日常一条龙 · 连续执行队列", "daily", extra_widget=self.refresh_button, parent=self)
+
+        meta_wrap = QWidget(card)
+        meta_wrap.setObjectName("cleanHost")
+        meta_row = FlowLayout(meta_wrap, spacing=8)
+        self.badge_exec = make_badge("将实战执行 0 项", "ok")
+        self.badge_skip = make_badge("演练自动跳过 0 项", "warn")
+        self.badge_missing = make_badge("缺少条件 0 项", "err")
+        self.badge_missing.hide()
+        meta_row.addWidget(self.badge_exec)
+        meta_row.addWidget(self.badge_skip)
+        meta_row.addWidget(self.badge_missing)
+
+        time_wrap = QWidget(meta_wrap)
+        time_wrap.setObjectName("cleanHost")
+        time_lay = QHBoxLayout(time_wrap)
+        time_lay.setContentsMargins(0, 0, 0, 0)
+        time_lay.setSpacing(6)
+        lim_lbl = QLabel("整体时间上限", time_wrap)
+        lim_lbl.setObjectName("fieldDesc")
+        self.time_limit = QDoubleSpinBox(time_wrap)
         self.time_limit.setRange(0, 999999)
         self.time_limit.setDecimals(1)
         self.time_limit.setSuffix(" 分钟")
         self.time_limit.setSpecialValueText("不限")
         self.time_limit.editingFinished.connect(self._save_edits)
-        self.refresh_button = QPushButton("刷新配置", self)
-        self.refresh_button.setToolTip("重新读取配置并在后台检查本次执行条件")
-        self.refresh_button.clicked.connect(lambda: (setattr(self, "_last_summary_key", None), setattr(self, "_last_show_key", None), self.refresh_config()))
-        T.set_role(self.refresh_button, "link")
-        self.layout().itemAt(0).layout().insertWidget(1, self.refresh_button)
-        self.content_layout.setSpacing(T.SPACE_SM)
-        self.steps_list = QListWidget(self)
-        self.steps_list.setObjectName("dailySteps")
-        delegate = _DailyRowDelegate(self.steps_list)
-        delegate.mode_requested.connect(self._toggle_row_mode)
-        delegate.configure_requested.connect(self._configure_row)
-        self.steps_list.setItemDelegate(delegate)
-        self.steps_list.setToolTip("拖动任务行排序，勾选启用。模式与参数沿用各任务页。")
-        self.steps_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.steps_list.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self.steps_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.steps_list.setSpacing(0)
-        self.steps_list.setMinimumHeight(220)
-        self.steps_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.steps_list.itemChanged.connect(self._steps_changed)
-        self.steps_list.model().rowsMoved.connect(self._steps_changed)
-        self.steps_list.currentItemChanged.connect(self._show_details)
-        self.content_layout.addWidget(self.steps_list, 1)
-        actions_widget = QWidget(self)
-        actions = FlowLayout(actions_widget)
-        self.configure_button = QPushButton("配置", self)
-        self.configure_button.clicked.connect(self._configure_step)
-        T.set_role(self.configure_button, "link")
-        self.move_up_button = QPushButton("上移", self)
-        self.move_down_button = QPushButton("下移", self)
-        T.set_role(self.move_up_button, "link")
-        T.set_role(self.move_down_button, "link")
-        self.move_up_button.clicked.connect(lambda: self._move_step(-1))
-        self.move_down_button.clicked.connect(lambda: self._move_step(1))
-        self.step_live_mode = QCheckBox("实战模式", self)
-        self.step_live_mode.toggled.connect(self._save_step_mode)
-        for widget in (self.configure_button, self.move_up_button, self.move_down_button, self.step_live_mode):
-            actions.addWidget(widget)
-        self.content_layout.addWidget(actions_widget)
-        actions_widget.hide()
-        self.order_button = QPushButton("调整顺序", self)
-        self.order_button.setCheckable(True)
-        T.set_role(self.order_button, "link")
-        self.order_button.toggled.connect(actions_widget.setVisible)
-        self.steps_list.itemActivated.connect(lambda *_: self._configure_step())
-        time_row = FlowLayout()
-        time_row.addWidget(QLabel("整体时间上限", self))
-        time_row.addWidget(self.time_limit)
-        time_row.addWidget(self.order_button)
-        self.content_layout.addLayout(time_row)
-        self.summary_label = QLabel("尚未检查", self)
+        lim_lbl.setBuddy(self.time_limit)
+        time_lay.addWidget(lim_lbl)
+        time_lay.addWidget(self.time_limit)
+        meta_row.addWidget(time_wrap)
+        card.body.addWidget(meta_wrap)
+
+        self.summary_label = QLabel("尚未检查", card)
+        self.summary_label.setObjectName("fieldDesc")
         self.summary_label.setWordWrap(True)
-        self.content_layout.addWidget(self.summary_label)
-        self.details = QTextBrowser(self)
-        self.details.setMinimumHeight(80)
-        self.details.setMaximumHeight(120)
-        self.details.hide()
-        self.details.setPlaceholderText("选择任务行查看具体缺失项")
-        self.content_layout.addWidget(self.details)
+        card.body.addWidget(self.summary_label)
+
+        self.queue_host = QWidget(card)
+        self.queue_host.setObjectName("cleanHost")
+        self.queue_layout = QVBoxLayout(self.queue_host)
+        self.queue_layout.setContentsMargins(0, 2, 0, 0)
+        self.queue_layout.setSpacing(8)
+        card.body.addWidget(self.queue_host)
+
+        self.content_layout.addWidget(card)
+        self.content_layout.addStretch(1)
+
+    def _force_refresh(self):
+        self._last_summary_key = None
+        self._last_show_key = None
+        self.refresh_config()
+
+    def _effective_namespace(self, cfg, task_key: str) -> str:
+        if task_key == "dungeon":
+            return DailyTask._selected_dungeon(SimpleNamespace(task_cfg=lambda key: cfg_mod.task_config(cfg, key))) or ""
+        return task_key
+
+    def _rebuild_step_cards(self):
+        clear_layout_widgets(self.queue_layout)
+        self.step_cards = []
+        self.step_card_map = {}
+        editable = not self._start_pending and not self._runtime_running()
+        for idx, step in enumerate(self._steps_data):
+            card = _DailyStepCard(step["task"], step["enabled"], self.queue_host)
+            card.enable_toggled.connect(self._toggle_step_enabled)
+            card.mode_changed.connect(self._set_step_dry)
+            card.move_requested.connect(self._move_step)
+            card.configure_requested.connect(self._configure_step)
+            card.set_editable(editable)
+            card.set_order_bounds(idx == 0, idx == len(self._steps_data) - 1)
+            self.queue_layout.addWidget(card)
+            self.step_cards.append(card)
+            self.step_card_map[step["task"]] = card
+
+    def _sync_step_cards(self):
+        current_order = [c.task_key for c in self.step_cards]
+        desired_order = [s["task"] for s in self._steps_data]
+        if current_order != desired_order:
+            self._rebuild_step_cards()
+        else:
+            editable = not self._start_pending and not self._runtime_running()
+            for idx, card in enumerate(self.step_cards):
+                card.set_editable(editable)
+                card.set_order_bounds(idx == 0, idx == len(self.step_cards) - 1)
+        self._render_rows()
+
+    def _update_count_badges(self, execute: int, dry: int, missing: int):
+        update_badge(self.badge_exec, f"将实战执行 {execute} 项", "ok")
+        update_badge(self.badge_skip, f"演练自动跳过 {dry} 项", "warn")
+        update_badge(self.badge_missing, f"缺少条件 {missing} 项", "err")
+        self.badge_missing.setVisible(missing > 0)
+
+    def _estimate_counts(self):
+        execute = dry = 0
+        for step in self._steps_data:
+            if not step["enabled"]:
+                continue
+            effective = self._effective_namespace(self.cfg, step["task"])
+            is_dry = cfg_mod.task_config(self.cfg, effective).get("dry_run", True) if effective else True
+            if is_dry:
+                dry += 1
+            else:
+                execute += 1
+        return execute, dry, 0
+
+    def daily_counts(self):
+        """若当前配置与最近一次后台自检匹配，返回 (实战执行, 演练跳过, 缺少条件)。"""
+        if self._last_summary_counts is not None and self._last_applied_key == self._summary_cache_key():
+            return self._last_summary_counts
+        return None
+
+    def update_windows(self, states, error=""):
+        self._window_snapshot = (states, error)
+        if not self._start_pending and not self._runtime_running():
+            self._request_summary()
 
     def refresh_config(self):
         if self._start_pending or self._runtime_running():
@@ -241,30 +400,18 @@ class DailyPage(TaskPage):
         super().refresh_config()
         self.mode_label.setText("沿用子任务模式")
         tc = cfg_mod.task_config(self.cfg, self.TASK_NAME)
-        prev_item = self.steps_list.currentItem()
-        prev_task = prev_item.data(Qt.ItemDataRole.UserRole) if prev_item is not None else None
-        self.steps_list.blockSignals(True)
-        self.steps_list.clear()
-        restored_row = -1
-        for step in normalize_steps(tc.get("steps", [])):
-            item = QListWidgetItem(self.steps_list)
-            item.setData(Qt.ItemDataRole.UserRole, step["task"])
-            item.setFlags((item.flags() | Qt.ItemFlag.ItemIsUserCheckable) & ~Qt.ItemFlag.ItemIsDropEnabled)
-            item.setCheckState(Qt.CheckState.Checked if step["enabled"] else Qt.CheckState.Unchecked)
-            if step["task"] == prev_task:
-                restored_row = self.steps_list.count() - 1
-        if restored_row >= 0:
-            self.steps_list.setCurrentRow(restored_row)
-        self.steps_list.blockSignals(False)
-        self.steps_list.setFixedHeight(self.steps_list.count() * max(T.ROW_HEIGHT, self.steps_list.fontMetrics().height() + 24) + 2)
+        self._steps_data = normalize_steps(tc.get("steps", []))
+        self.time_limit.blockSignals(True)
         self.time_limit.setValue(float(tc.get("loop", {}).get("time_limit_min", 0) or 0))
+        self.time_limit.blockSignals(False)
+        self._sync_step_cards()
+        counts = self.daily_counts() or self._estimate_counts()
+        self._update_count_badges(*counts)
         self._request_summary()
         return self.cfg
 
     def _steps(self):
-        return [{"task": self.steps_list.item(i).data(Qt.ItemDataRole.UserRole),
-                 "enabled": self.steps_list.item(i).checkState() == Qt.CheckState.Checked}
-                for i in range(self.steps_list.count())]
+        return [dict(step) for step in self._steps_data]
 
     def _save_edits(self):
         if self._start_pending or self._runtime_running():
@@ -281,39 +428,61 @@ class DailyPage(TaskPage):
             self.summary_label.setText("保存失败：" + str(exc))
             return False
         self.cfg = cfg
+        self._last_summary_counts = None
+        self._last_applied_key = None
         self.config_changed.emit(cfg)
+        self.readiness_changed.emit()
         return True
 
-    def _steps_changed(self, *args):
-        if self._save_edits():
-            self._request_summary()
-
     def _render_rows(self):
-        self.steps_list.blockSignals(True)
         order = 0
-        for i, step in enumerate(self._steps()):
-            item = self.steps_list.item(i)
-            row = self._summary_rows.get(step["task"], {})
-            order += int(step["enabled"])
-            number = str(order) if step["enabled"] else "·"
-            item.setData(_DailyRowDelegate.ROW_ROLE, [number, str(row.get("title", step["task"])),
-                         str(row.get("mode", "检查中…")),
-                         str(row.get("result", "检查中…") if step["enabled"] else "已停用")])
-            item.setText(f"{number}  {row.get('title', step['task'])}  ·  "
-                         f"{row.get('mode', '检查中…')}  ·  "
-                         f"{row.get('result', '检查中…') if step['enabled'] else '已停用'}")
-            item.setToolTip("\n".join([str(row.get("title", step["task"])), *row.get("problems", [])]))
-        self.steps_list.blockSignals(False)
+        for step in self._steps_data:
+            key = step["task"]
+            card = self.step_card_map.get(key)
+            if card is None:
+                continue
+            row = self._summary_rows.get(key) or {}
+            enabled = bool(step["enabled"])
+            order += int(enabled)
+            num_text = str(order) if enabled else "·"
+            effective = self._effective_namespace(self.cfg, key)
+            is_dry = cfg_mod.task_config(self.cfg, effective).get("dry_run", True) if effective else True
+            if "mode" in row:
+                is_dry = row["mode"] == "演练"
+            title = str(row.get("title") or _STEP_TITLES.get(key, key))
+            if not enabled:
+                status_text, tone = "已停用", "neutral"
+                detail = "已停用，一条龙将跳过此项"
+            elif row.get("result"):
+                status_text = str(row["result"])
+                tone = (
+                    "ok" if status_text == "将执行"
+                    else "warn" if status_text == "演练将跳过"
+                    else "err" if status_text in ("缺少标定", "未选窗口")
+                    else "neutral"
+                )
+                problems = [str(p) for p in row.get("problems", []) if p]
+                detail = "；".join(problems) if problems else (
+                    "已就绪，将按顺序实战执行" if status_text == "将执行" else ""
+                )
+            else:
+                status_text = "演练将跳过" if is_dry else "检查中…"
+                tone = "warn" if is_dry else "neutral"
+                detail = "一条龙不运行演练任务；切换实战后自动参与执行" if is_dry else "正在后台检查标定与启动条件…"
+            card.update_view(num_text, enabled, title, is_dry, status_text, tone, detail)
 
     def _summary_cache_key(self):
         cfg = self.cfg if isinstance(self.cfg, dict) else {}
+        win = self._window_snapshot
+        win_key = (tuple(win[0]), win[1]) if win is not None else None
         return (
-            tuple((s["task"], s["enabled"]) for s in self._steps()),
+            tuple((s["task"], s["enabled"]) for s in self._steps_data),
             cfg_mod._clone_json(cfg.get("tasks")),
             cfg_mod._clone_json(cfg.get("calib_profiles")),
             cfg_mod._clone_json(cfg.get("targets")),
             cfg.get("window_title"),
             cfg.get("window_process"),
+            win_key,
         )
 
     def _request_summary(self, force=False):
@@ -324,8 +493,9 @@ class DailyPage(TaskPage):
         self._summary_generation += 1
         generation = self._summary_generation
         self._summary_rows = {}
+        self._last_summary_counts = None
+        self._last_applied_key = None
         self._render_rows()
-        self.details.clear()
         self.summary_label.setText("正在后台检查本次计划…")
         cfg, steps = copy.deepcopy(self.cfg), self._steps()
         signal = self.summary_ready
@@ -352,8 +522,10 @@ class DailyPage(TaskPage):
         if self._closed or generation != self._summary_generation:
             return
         if error:
+            self._last_summary_counts = None
+            self._last_applied_key = None
             self.summary_label.setText("计划检查失败：" + error)
-            self.details.setPlainText(error)
+            self.readiness_changed.emit()
             return
         self._summary_rows = {row["task"]: row for row in rows}
         self._render_rows()
@@ -361,74 +533,78 @@ class DailyPage(TaskPage):
         execute = sum(row["result"] == "将执行" for row in rows)
         dry = sum(row["result"] == "演练将跳过" for row in rows)
         missing = sum(row["result"] in ("缺少标定", "未选窗口") for row in rows)
+        self._last_summary_counts = (execute, dry, missing)
+        self._last_applied_key = self._last_summary_key
+        self._update_count_badges(execute, dry, missing)
         self.summary_label.setText(f"执行 {execute} 项 · 演练跳过 {dry} 项 · 缺少条件 {missing} 项")
-        if self.steps_list.currentRow() < 0 and self.steps_list.count():
-            self.steps_list.setCurrentRow(0)
-        self._show_details()
+        self.readiness_changed.emit()
 
-    def _show_details(self, *args):
-        item = self.steps_list.currentItem()
-        row = self._summary_rows.get(item.data(Qt.ItemDataRole.UserRole), {}) if item else {}
-        self.details.setPlainText("\n".join([row.get("title", ""), *row.get("problems", [])]))
-        self.details.setVisible(bool(row.get("problems")) and row.get("result") in ("缺少标定", "未选窗口"))
-        self.step_live_mode.blockSignals(True)
-        name = item.data(Qt.ItemDataRole.UserRole) if item else None
-        if name == "dungeon":
-            name = DailyTask._selected_dungeon(SimpleNamespace(task_cfg=lambda key: cfg_mod.task_config(self.cfg, key)))
-        self.step_live_mode.setChecked(bool(name) and not cfg_mod.task_config(self.cfg, name).get("dry_run", True))
-        self.step_live_mode.blockSignals(False)
+    def _toggle_step_enabled(self, task_key: str, checked: bool):
+        if self._start_pending or self._runtime_running():
+            self._render_rows()
+            return
+        previous = [dict(s) for s in self._steps_data]
+        for step in self._steps_data:
+            if step["task"] == task_key:
+                step["enabled"] = bool(checked)
+                break
+        if not self._save_edits():
+            self._steps_data = previous
+            self._render_rows()
+            return
+        self._render_rows()
+        self._update_count_badges(*self._estimate_counts())
+        self._request_summary(force=True)
 
-    def _toggle_row_mode(self, row):
+    def _move_step(self, task_key: str, offset: int):
+        if self._start_pending or self._runtime_running():
+            return
+        idx = next((i for i, s in enumerate(self._steps_data) if s["task"] == task_key), -1)
+        target = idx + offset
+        if idx < 0 or not 0 <= target < len(self._steps_data):
+            return
+        previous = [dict(s) for s in self._steps_data]
+        self._steps_data[idx], self._steps_data[target] = self._steps_data[target], self._steps_data[idx]
+        if not self._save_edits():
+            self._steps_data = previous
+            return
+        self._sync_step_cards()
+        self._request_summary(force=True)
+
+    def _configure_step(self, task_key: str):
         if not self._start_pending and not self._runtime_running():
-            self.steps_list.setCurrentRow(row)
-            self.step_live_mode.setChecked(not self.step_live_mode.isChecked())
-
-    def _configure_row(self, row):
-        self.steps_list.setCurrentRow(row)
-        self._configure_step()
-
-    def _configure_step(self):
-        item = self.steps_list.currentItem()
-        if item is not None and not self._start_pending and not self._runtime_running():
             navigate = getattr(self.window(), "show_page", None)
             if navigate:
-                navigate(item.data(Qt.ItemDataRole.UserRole))
+                navigate(task_key)
 
-    def _move_step(self, offset):
-        row = self.steps_list.currentRow()
-        target = row + offset
-        if self._start_pending or self._runtime_running() or row < 0 or not 0 <= target < self.steps_list.count():
+    def _set_step_dry(self, task_key: str, is_dry: bool):
+        if self._start_pending or self._runtime_running():
+            self._render_rows()
             return
-        self.steps_list.blockSignals(True)
-        item = self.steps_list.takeItem(row)
-        self.steps_list.insertItem(target, item)
-        self.steps_list.setCurrentRow(target)
-        self.steps_list.blockSignals(False)
-        self._steps_changed()
-        self._show_details()
-
-    def _save_step_mode(self, checked):
-        item = self.steps_list.currentItem()
-        if item is None or self._start_pending or self._runtime_running():
-            return
-        name = item.data(Qt.ItemDataRole.UserRole)
         try:
             cfg = cfg_mod.load_config()
-            if name == "dungeon":
-                name = DailyTask._selected_dungeon(SimpleNamespace(task_cfg=lambda key: cfg_mod.task_config(cfg, key)))
+            name = self._effective_namespace(cfg, task_key)
             if not name:
                 raise ValueError("请先选择副本")
             tc = cfg_mod.task_config(cfg, name)
-            tc["dry_run"] = not checked
+            tc["dry_run"] = bool(is_dry)
             cfg_mod.set_task_config(cfg, name, tc)
             cfg_mod.save_config(cfg)
         except Exception as exc:
-            self._show_details()
+            self._render_rows()
             self.summary_label.setText("保存失败：" + str(exc))
             return
         self.cfg = cfg
+        self._last_summary_counts = None
+        self._last_applied_key = None
+        row = self._summary_rows.get(task_key)
+        if row is not None:
+            row["mode"] = "演练" if is_dry else "实战"
+        self._render_rows()
+        self._update_count_badges(*self._estimate_counts())
         self.config_changed.emit(cfg)
-        self._request_summary()
+        self.readiness_changed.emit()
+        self._request_summary(force=True)
 
     def _make_runner(self):
         # TaskPage 的 worker 调 runtime.start；本计划也在同一个受保护的
@@ -453,10 +629,11 @@ class DailyPage(TaskPage):
 
     start = toggle_run
 
-    def _set_editable(self, editable):
-        for widget in (self.steps_list, self.time_limit, self.refresh_button, self.configure_button,
-                       self.move_up_button, self.move_down_button, self.step_live_mode, self.order_button):
+    def _set_editable(self, editable: bool):
+        for widget in (self.time_limit, self.refresh_button):
             widget.setEnabled(editable)
+        for card in self.step_cards:
+            card.set_editable(editable)
 
     def _start_result(self, ok, problems):
         super()._start_result(ok, problems)

@@ -163,7 +163,7 @@ class QtRightLogTests(unittest.TestCase):
     def test_escape_in_closed_workspace_does_not_steal_page_focus(self):
         window = self.window(800)
         window.show_page('escort')
-        field = window.pages['escort'].live_mode
+        field = window.pages['escort'].parameters['max_escorts']
         window.activateWindow()
         self.settle()
         self.assertTrue(field.isEnabled())

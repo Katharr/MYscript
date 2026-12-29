@@ -77,8 +77,15 @@ class QtReadabilityTests(unittest.TestCase):
                 page = window.pages[key]
                 self.assertEqual(window.width(), 800)
                 self.assertEqual(window.height(), 640)
-                self.assertTrue(page.rect().contains(page.stop_button.geometry()))
-                self.assertTrue(page.rect().contains(page.start_button.geometry()))
+                if getattr(page, "USE_V4_CARDS", False):
+                    self.assertFalse(page.start_button.isVisible())
+                    self.assertFalse(page.stop_button.isVisible())
+                    self.assertTrue(window.cmd_bar.isVisible())
+                    self.assertTrue(window.rect().contains(window.cmd_bar.geometry()))
+                    self.assertTrue(window.cmd_bar.rect().contains(window.cmd_action_btn.geometry()))
+                else:
+                    self.assertTrue(page.rect().contains(page.stop_button.geometry()))
+                    self.assertTrue(page.rect().contains(page.start_button.geometry()))
                 for control in page.findChildren(QWidget):
                     if (not isinstance(control, (QCheckBox, QComboBox, QLineEdit))
                             or not control.isVisible() or control.objectName() == "qt_spinbox_lineedit"):

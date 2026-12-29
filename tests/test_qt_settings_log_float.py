@@ -134,12 +134,15 @@ class QtSettingsLogFloatTests(unittest.TestCase):
         self.assertEqual(window.role_page.palette().color(QPalette.ColorRole.Window).name(), "#ffffff")
         window.show_page("daily")
         window.pages["daily"].ensurePolished()
-        self.assertEqual(window.pages["daily"].palette().color(QPalette.ColorRole.Window).name(), "#ffffff")
+        self.assertEqual(window.pages["daily"].palette().color(QPalette.ColorRole.Window).name(),
+                         T.PALETTES["light"]["BG_APP"].lower())
         window.show_page("settings")
         settings.appearance.setCurrentIndex(settings.appearance.findData("dark"))
         self.assertTrue(settings.save())
         self.assertEqual(window.role_page.palette().color(QPalette.ColorRole.Window).name(),
                          T.PALETTES["dark"]["SURFACE"].lower())
+        self.assertEqual(window.pages["daily"].palette().color(QPalette.ColorRole.Window).name(),
+                         T.PALETTES["dark"]["BG_APP"].lower())
         settings.appearance.setCurrentIndex(settings.appearance.findData(original_appearance))
         self.assertTrue(settings.save())
         self.assertEqual(window.role_page.palette().color(QPalette.ColorRole.Window), original_color)

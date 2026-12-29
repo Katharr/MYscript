@@ -166,16 +166,14 @@ class WorkspaceV3Tests(unittest.TestCase):
         self.cfg['tasks']['dungeon']['selected'] = 'removed_dungeon'
         self.window.show_page('daily')
         page = self.window.pages['daily']
-        for i in range(page.steps_list.count()):
-            if page.steps_list.item(i).data(Qt.ItemDataRole.UserRole) == 'dungeon':
-                page.steps_list.setCurrentRow(i)
-                break
-        page.step_live_mode.setChecked(True)
+        card = page.step_card_map['dungeon']
+        card.mode_seg.btn_live.click()
         self.assertFalse(C.task_config(self.cfg, 'taohaiqu')['dry_run'])
         self.assertNotIn('removed_dungeon', self.cfg['tasks'])
         with patch.object(C, 'save_config', side_effect=OSError('模拟保存失败')):
-            page.step_live_mode.setChecked(False)
+            card.mode_seg.btn_dry.click()
         self.assertFalse(C.task_config(self.cfg, 'taohaiqu')['dry_run'])
+        self.assertFalse(card.mode_seg._is_dry)
         self.assertIn('保存失败', page.summary_label.text())
     def test_legacy_dark_config_does_not_override_v3_light_baseline(self):
         self.cfg['appearance'] = 'dark'
@@ -195,13 +193,11 @@ class WorkspaceV3Tests(unittest.TestCase):
         self.window.show_page('daily')
         page = self.window.pages['daily']
         self.app.processEvents()
-        index = page.steps_list.model().index(0, 0)
-        name = index.data(Qt.ItemDataRole.UserRole)
-        rect = page.steps_list.visualRect(index)
-        mode, _, configure = page.steps_list.itemDelegate().action_rects(rect)
-        QTest.mouseClick(page.steps_list.viewport(), Qt.MouseButton.LeftButton, pos=mode.center())
+        card = page.step_cards[0]
+        name = card.task_key
+        card.mode_seg.btn_live.click()
         self.assertFalse(C.task_config(self.cfg, name)['dry_run'])
-        QTest.mouseClick(page.steps_list.viewport(), Qt.MouseButton.LeftButton, pos=configure.center())
+        card.configure_button.click()
         self.assertEqual(self.window.current_page, name)
 
     def test_explicit_theme_choice_after_upgrade_survives_restart(self):
@@ -222,7 +218,6 @@ class WorkspaceV3Tests(unittest.TestCase):
         self.window.show_page('daily')
         page = self.window.pages['daily']
         page._summary_rows.clear()
-        row = next(i for i in range(page.steps_list.count())
-                   if page.steps_list.item(i).data(Qt.ItemDataRole.UserRole) == 'escort')
-        page._toggle_row_mode(row)
+        card = page.step_card_map['escort']
+        card.mode_seg.btn_dry.click()
         self.assertTrue(C.task_config(self.cfg, 'escort')['dry_run'])
