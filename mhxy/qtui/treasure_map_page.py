@@ -204,6 +204,11 @@ class _ActivityPage(TaskPage):
             cfg_mod.set_task_config(cfg, self.TASK_NAME, tc)
             cfg_mod.save_config(cfg)
         except Exception as exc:
+            for key, control in self.parameters.items():
+                control.blockSignals(True)
+                control.setValue(self._parameter_values[key])
+                control.blockSignals(False)
+            self._on_config_updated()
             self.calibration_status.setText("保存失败：" + str(exc))
             return False
         self.cfg = cfg
@@ -211,7 +216,7 @@ class _ActivityPage(TaskPage):
         self.mode_label.setText("演练" if tc.get("dry_run", True) else "实战")
         self._on_config_updated()
         self.config_changed.emit(cfg)
-        self._request_calibration(force=True)
+        self._request_calibration()
         return True
 
     def _required_assets(self, tc):
@@ -226,6 +231,8 @@ class _ActivityPage(TaskPage):
             self.TASK_NAME,
             cfg_mod._clone_json(tasks_cfg.get(self.TASK_NAME)),
             cfg_mod._clone_json(tasks_cfg.get("common")),
+            cfg_mod._clone_json(tasks_cfg.get("organize_bag")),
+            cfg_mod._clone_json(tasks_cfg.get("activity")),
             cfg_mod._clone_json(cfg.get("calib_profiles")),
             cfg_mod._clone_json(cfg.get("targets")),
             cfg.get("window_title"),
@@ -288,9 +295,12 @@ class _ActivityPage(TaskPage):
                                 state_text, state_tone = ("已继承通用" if is_common else "已标定"), "ok"
                                 state = "已标定" + (" · 通用" if is_common else " · 本活动")
                             elif necessary:
-                                source = calibration.resolve_item(cfg, self.TASK_NAME, kind, key)["canonical_key"]
-                                source_text = "通用标定" if source else "专属标定"
-                                source_tone = "neutral" if source else "info"
+                                if self.TASK_NAME == "treasure_map" and key == "flag_bag_open":
+                                    source_text, source_tone = "专属 / 可复用整理背包", "neutral"
+                                else:
+                                    source = calibration.resolve_item(cfg, self.TASK_NAME, kind, key)["canonical_key"]
+                                    source_text = "通用标定" if source else "专属标定"
+                                    source_tone = "neutral" if source else "info"
                                 state_text, state_tone = "缺少标定", "warn"
                                 state = "缺少标定"
                             elif key == "scene":

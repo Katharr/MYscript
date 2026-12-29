@@ -649,6 +649,65 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.assertIn("将实战执行 1 项", w.pages["daily"].badge_exec.text())
         self.assertIn("演练自动跳过 3 项", w.pages["daily"].badge_skip.text())
 
+    def test_review_fixes_rollback_card_reuse_cache_keys_and_scan_error_sync(self):
+        from mhxy.qtui.role_strip import WindowState
+
+        w = self.window
+        w._apply_windows([WindowState(101, "测试甲", "ready", False, (1024, 768))], "")
+        w.select_all_button.click()
+
+        # 1. 运镖参数保存失败回滚数值控件与预计总轮次
+        w.show_page("escort")
+        esc = w.pages["escort"]
+        self.app.processEvents()
+        orig_cnt = esc.parameters["max_escorts"].value()
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            esc.parameters["max_escorts"].setValue(7)
+            esc.parameters["max_escorts"].editingFinished.emit()
+        self.assertEqual(esc.parameters["max_escorts"].value(), orig_cnt)
+        self.assertIn(f"{orig_cnt} 趟", esc.estimate_label.text())
+        self.assertIn("保存失败", esc.calibration_status.text())
+
+        # 2. 宝图缓存键监听 organize_bag 与 activity
+        w.show_page("treasure_map")
+        tm = w.pages["treasure_map"]
+        k1 = tm._calib_cache_key()
+        tm.cfg["tasks"].setdefault("organize_bag", {}).setdefault("templates", {})["btn_sort"] = "templates/sort.png"
+        k2 = tm._calib_cache_key()
+        self.assertNotEqual(k1, k2)
+        tm.cfg["tasks"].setdefault("activity", {}).setdefault("templates", {})["daily_activity"] = "templates/daily.png"
+        k3 = tm._calib_cache_key()
+        self.assertNotEqual(k2, k3)
+
+        # 3. _config_changed 透传 _window_scan_error
+        w._window_scan_error = "枚举超时"
+        w._config_changed(copy.deepcopy(self.cfg))
+        self.assertEqual(tm._window_snapshot[1], "枚举超时")
+        w._window_scan_error = ""
+
+        # 4. 日常一条龙保存失败回滚时间上限，调序复用已有卡片，且 set_editable 同步 ModeSegment
+        w.show_page("daily")
+        daily = w.pages["daily"]
+        orig_limit = daily.time_limit.value()
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            daily.time_limit.setValue(99.0)
+            daily.time_limit.editingFinished.emit()
+        self.assertEqual(daily.time_limit.value(), orig_limit)
+        self.assertIn("保存失败", daily.summary_label.text())
+
+        card_0, card_1 = daily.step_cards[0], daily.step_cards[1]
+        card_0.down_button.click()
+        self.app.processEvents()
+        self.assertIs(daily.step_cards[0], card_1)
+        self.assertIs(daily.step_cards[1], card_0)
+
+        card_0.set_editable(False)
+        self.assertFalse(card_0.mode_seg.isEnabled())
+        self.assertEqual(card_0.mode_seg._state_key[1], False)
+        card_0.set_editable(True)
+        self.assertTrue(card_0.mode_seg.isEnabled())
+        self.assertEqual(card_0.mode_seg._state_key[1], True)
+
 
 if __name__ == "__main__":
     unittest.main()

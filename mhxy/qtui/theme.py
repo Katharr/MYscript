@@ -290,7 +290,7 @@ def _style_sheet(font_height):
     QLabel#infoBannerText[tone="err"] {{ color: {p['ERR_FG']}; }}
     QTableWidget#checkTable {{
         background: {p['BG_CARD']}; color: {p['TEXT']};
-        border: 1px solid {p['DIVIDER']}; border-radius: 8px;
+        border: 1px solid {p['DIVIDER']}; border-radius: 8px; outline: none;
         selection-background-color: {p['BG_HOVER']}; selection-color: {p['TEXT']};
     }}
     QTableWidget#checkTable::item {{ border-bottom: 1px solid {p['DIVIDER']}; padding: 4px 8px; }}

@@ -675,6 +675,14 @@ class CheckTable(QTableWidget):
         self.setMaximumHeight(total)
 
     def set_rows(self, rows: list[list]) -> None:
+        for r_idx in range(self.rowCount()):
+            for c_idx in range(self.columnCount()):
+                old = self.cellWidget(r_idx, c_idx)
+                if old is not None:
+                    self.removeCellWidget(r_idx, c_idx)
+                    old.hide()
+                    old.setParent(None)
+                    old.deleteLater()
         self.setRowCount(len(rows))
         for r_idx, row in enumerate(rows):
             for c_idx, val in enumerate(row):

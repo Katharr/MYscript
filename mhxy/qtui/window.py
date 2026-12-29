@@ -904,7 +904,7 @@ class MainWindow(QMainWindow):
                         and not getattr(page, "_capturing", False) and getattr(page, "_editor", None) is None):
                     page.cfg = copy.deepcopy(cfg)
                     if hasattr(page, "update_windows"):
-                        page.update_windows(self.window_states)
+                        page.update_windows(self.window_states, self._window_scan_error)
                     if hasattr(page, "refresh_config"):
                         page.refresh_config()
             self._update_strip()

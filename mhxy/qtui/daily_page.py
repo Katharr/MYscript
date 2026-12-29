@@ -151,6 +151,7 @@ class _DailyStepCard(QFrame):
         actions_row.setSpacing(6)
         self._actions_spacer = QWidget(self)
         self._actions_spacer.setFixedWidth(0)
+        self._actions_spacer.hide()
         actions_row.addWidget(self._actions_spacer, 1)
 
         self.mode_seg = ModeSegment(compact=True, parent=self)
@@ -226,7 +227,7 @@ class _DailyStepCard(QFrame):
     def set_editable(self, editable: bool):
         self._editable = bool(editable)
         self.enable_switch.setEnabled(self._editable)
-        self.mode_seg.setEnabled(self._editable)
+        self.mode_seg.update_state(self.mode_seg._is_dry, T.current_palette(), enabled=self._editable)
         self.up_button.setEnabled(self._editable and not self._is_first)
         self.down_button.setEnabled(self._editable and not self._is_last)
         self.configure_button.setEnabled(self._editable)
@@ -356,12 +357,18 @@ class DailyPage(TaskPage):
         current_order = [c.task_key for c in self.step_cards]
         desired_order = [s["task"] for s in self._steps_data]
         if current_order != desired_order:
-            self._rebuild_step_cards()
-        else:
-            editable = not self._start_pending and not self._runtime_running()
-            for idx, card in enumerate(self.step_cards):
-                card.set_editable(editable)
-                card.set_order_bounds(idx == 0, idx == len(self.step_cards) - 1)
+            if set(current_order) == set(desired_order) and len(current_order) == len(desired_order):
+                while self.queue_layout.count():
+                    self.queue_layout.takeAt(0)
+                self.step_cards = [self.step_card_map[k] for k in desired_order]
+                for card in self.step_cards:
+                    self.queue_layout.addWidget(card)
+            else:
+                self._rebuild_step_cards()
+        editable = not self._start_pending and not self._runtime_running()
+        for idx, card in enumerate(self.step_cards):
+            card.set_editable(editable)
+            card.set_order_bounds(idx == 0, idx == len(self.step_cards) - 1)
         self._render_rows()
 
     def _update_count_badges(self, execute: int, dry: int, missing: int):
@@ -371,7 +378,7 @@ class DailyPage(TaskPage):
         self.badge_missing.setVisible(missing > 0)
 
     def _estimate_counts(self):
-        execute = dry = 0
+        execute = dry = missing = 0
         for step in self._steps_data:
             if not step["enabled"]:
                 continue
@@ -380,8 +387,12 @@ class DailyPage(TaskPage):
             if is_dry:
                 dry += 1
             else:
-                execute += 1
-        return execute, dry, 0
+                prev = self._summary_rows.get(step["task"]) or {}
+                if prev.get("result") in ("缺少标定", "未选窗口"):
+                    missing += 1
+                else:
+                    execute += 1
+        return execute, dry, missing
 
     def daily_counts(self):
         """若当前配置与最近一次后台自检匹配，返回 (实战执行, 演练跳过, 缺少条件)。"""
@@ -425,6 +436,10 @@ class DailyPage(TaskPage):
             cfg_mod.set_task_config(cfg, self.TASK_NAME, tc)
             cfg_mod.save_config(cfg)
         except Exception as exc:
+            old_limit = float(cfg_mod.task_config(self.cfg, self.TASK_NAME).get("loop", {}).get("time_limit_min", 0) or 0)
+            self.time_limit.blockSignals(True)
+            self.time_limit.setValue(old_limit)
+            self.time_limit.blockSignals(False)
             self.summary_label.setText("保存失败：" + str(exc))
             return False
         self.cfg = cfg
@@ -554,7 +569,7 @@ class DailyPage(TaskPage):
             return
         self._render_rows()
         self._update_count_badges(*self._estimate_counts())
-        self._request_summary(force=True)
+        self._request_summary()
 
     def _move_step(self, task_key: str, offset: int):
         if self._start_pending or self._runtime_running():
@@ -569,7 +584,7 @@ class DailyPage(TaskPage):
             self._steps_data = previous
             return
         self._sync_step_cards()
-        self._request_summary(force=True)
+        self._request_summary()
 
     def _configure_step(self, task_key: str):
         if not self._start_pending and not self._runtime_running():
@@ -604,7 +619,7 @@ class DailyPage(TaskPage):
         self._update_count_badges(*self._estimate_counts())
         self.config_changed.emit(cfg)
         self.readiness_changed.emit()
-        self._request_summary(force=True)
+        self._request_summary()
 
     def _make_runner(self):
         # TaskPage 的 worker 调 runtime.start；本计划也在同一个受保护的
