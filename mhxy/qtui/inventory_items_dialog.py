@@ -203,27 +203,39 @@ class InventoryItemsDialog(QDialog):
         super().__init__(parent)
         self.cfg = copy.deepcopy(cfg) if cfg is not None else cfg_mod.load_config()
         self.setWindowTitle("整理背包 · 物品清单")
-        self.resize(800, 560)
+        self.resize(820, 560)
         self._adding = False
         layout = QVBoxLayout(self)
-        tools = FlowLayout()
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        tools = FlowLayout(spacing=6)
         for text, callback in (("添加一个", lambda: self.add_items(False)),
                                ("批量添加", lambda: self.add_items(True)),
                                ("重新截图", self.recalibrate), ("删除", self.delete_item)):
             button = QPushButton(text, self)
-            if text == "删除":
+            if text == "添加一个":
+                T.set_role(button, "primary")
+            elif text == "删除":
                 T.set_role(button, "danger")
             button.clicked.connect(callback)
             tools.addWidget(button)
         layout.addLayout(tools)
+        hint = QLabel("双击名称或动作列可直接编辑；所有修改按事务保存。", self)
+        hint.setObjectName("fieldDesc")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.model = ItemsModel(self, self.edit_item, actions=True)
         self.view = items_view(self, self.model)
         self.view.setToolTip("双击名称或动作编辑")
         layout.addWidget(self.view, 1)
         self.status = QLabel(self)
+        self.status.setObjectName("fieldDesc")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
+        close_btn = buttons.button(QDialogButtonBox.StandardButton.Close)
+        if close_btn is not None:
+            close_btn.setText("关闭")
         buttons.rejected.connect(self.close)
         layout.addWidget(buttons)
         self.model.replace(cfg_mod.task_config(self.cfg, "organize_bag").get("items") or [])

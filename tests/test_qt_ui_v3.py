@@ -65,7 +65,8 @@ class WorkspaceV3Tests(unittest.TestCase):
         assert isinstance(page, ExperiencePage)
         gold, gold_unlimited = page.limits["gold"]
         silver, silver_unlimited = page.limits["silver"]
-        self.assertFalse(page.live_mode.isChecked())
+        self.assertTrue(page.is_dry_run())
+        self.assertTrue(self.window.cmd_mode_seg._is_dry)
         self.assertFalse(page.auto_afk.isChecked())
         self.assertFalse(page.timeout_buy.isChecked())
         page.auto_afk.click()
@@ -144,8 +145,9 @@ class WorkspaceV3Tests(unittest.TestCase):
             page.team_button.click()
             self.assertEqual(page.runner.task.name, 'dungeon')
             self.assertEqual(page.mode_label.text(), '实战')
-            self.assertTrue(page.stop_button.isVisible())
             self.window._update_strip()
+            self.assertTrue(self.window.cmd_action_btn.isVisible())
+            self.assertIn('停止', self.window.cmd_action_btn.text())
             self.window.log_workspace.open_log()
             self.assertTrue(self.window.log_stop_button.isVisible())
             self.assertTrue(self.window.log_stop_button.isEnabled())

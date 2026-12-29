@@ -936,6 +936,270 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.assertTrue(card_0.mode_seg.isEnabled())
         self.assertEqual(card_0.mode_seg._state_key[1], True)
 
+    def test_stat_box_qss_and_config_task_page_v4_mode_sync_and_rollback(self):
+        from mhxy.qtui.inventory_panel import _ConfigTaskPage
+
+        qss = self.app.styleSheet()
+        self.assertIn("QFrame#statBox", qss)
+        self.assertIn("QLabel#statLabel", qss)
+        self.assertIn("QLabel#statValue", qss)
+        self.assertIn('QLabel#statValue[tone="ok"]', qss)
+        self.assertIn('QLabel#statValue[tone="warn"]', qss)
+        self.assertIn('QLabel#statValue[tone="err"]', qss)
+
+        class _DemoConfigPage(_ConfigTaskPage):
+            TASK_NAME = "freeclick"
+            TITLE = "自由点击"
+            LOG_SOURCE = "自由点击"
+
+        page = _DemoConfigPage(cfg=copy.deepcopy(self.cfg))
+        self.addCleanup(page.deleteLater)
+        self.addCleanup(page.close)
+        self.assertTrue(page.USE_V4_CARDS)
+        self.assertFalse(hasattr(page, "live_mode"))
+        self.assertTrue(page.is_dry_run())
+        self.assertTrue(page._save_mode(True))
+        self.assertFalse(page.is_dry_run())
+        self.assertFalse(self.cfg["tasks"]["freeclick"]["dry_run"])
+
+        page.set_dry_run(True)
+        self.assertTrue(page.is_dry_run())
+        self.assertTrue(self.cfg["tasks"]["freeclick"]["dry_run"])
+
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            self.assertFalse(page._save_mode(True))
+            page.set_dry_run(False)
+        self.assertTrue(page.is_dry_run())
+        self.assertTrue(self.cfg["tasks"]["freeclick"]["dry_run"])
+        self.assertEqual(page.mode_label.text(), "演练")
+
+    def test_experience_v4_cards_limits_search_options_stats_and_history_dialog(self):
+        from mhxy.core.experience_history import History, Record
+        from mhxy.qtui.role_strip import WindowState
+
+        hist_path = Path(self.temp.name) / "experience_history.sqlite3"
+        with patch("mhxy.core.config.CONFIG_PATH", Path(self.temp.name) / "config.json"):
+            w = self.window
+            w._apply_windows([WindowState(101, "测试甲", "ready", False, (1024, 768))], "")
+            w.select_all_button.click()
+            w.show_page("experience")
+            page = w.pages["experience"]
+            self.app.processEvents()
+
+            self.assertTrue(page.USE_V4_CARDS)
+            self.assertFalse(hasattr(page, "live_mode"))
+            self.assertFalse(page.start_button.isVisible())
+            self.assertFalse(page.stop_button.isVisible())
+
+            # 金币/银币上限与无上限 ToggleSwitch
+            gold, gold_unlimited = page.limits["gold"]
+            silver, silver_unlimited = page.limits["silver"]
+            self.assertTrue(silver_unlimited.isChecked())
+            self.assertFalse(silver.isEnabled())
+            self.assertFalse(gold_unlimited.isChecked())
+            gold.setValue(3500)
+            gold.editingFinished.emit()
+            self.assertEqual(self.cfg["tasks"]["experience"]["gold_limit"], 3500)
+
+            # 保存失败时回滚上限与无上限开关
+            with patch("mhxy.core.config.save_config", side_effect=OSError("磁盘只读")):
+                gold_unlimited.click()
+            self.assertFalse(gold_unlimited.isChecked())
+            self.assertEqual(self.cfg["tasks"]["experience"]["gold_limit"], 3500)
+            self.assertTrue(gold.isEnabled())
+
+            # 挂机与超时开关
+            page.auto_afk.click()
+            page.timeout_buy.click()
+            self.assertTrue(self.cfg["tasks"]["experience"]["auto_afk"])
+            self.assertTrue(self.cfg["tasks"]["experience"]["timeout_buy"])
+            with patch("mhxy.core.config.save_config", side_effect=OSError("磁盘只读")):
+                page.auto_afk.click()
+            self.assertTrue(page.auto_afk.isChecked())
+
+            # 运行期锁定后解锁：保持处于“无上限”的数值框仍禁用
+            page._set_editable(False)
+            self.assertFalse(gold.isEnabled())
+            self.assertFalse(silver.isEnabled())
+            self.assertFalse(gold_unlimited.isEnabled())
+            page._set_editable(True)
+            self.assertTrue(gold.isEnabled())
+            self.assertFalse(silver.isEnabled())
+            self.assertTrue(gold_unlimited.isEnabled())
+
+            # 写入历史并校验统计盒与 7 列弹窗
+            History(hist_path).save(Record(
+                "测试甲", "火属性吸收", "gold", 4607, ring=54, item="魔兽要诀",
+                target="瑶池西", afk_seconds=65, elapsed=70, result="挂机成功",
+            ))
+            page._refresh_history(force=True)
+            self.assertIn("100%", page.stat_rate_val.text())
+            self.assertIn("4,607", page.stat_saved_val.text())
+            self.assertIn("0", page.stat_spent_val.text())
+            self.assertEqual(len(page.template_badges), 3)
+
+            page.history_button.click()
+            self.app.processEvents()
+            dlg = page.history_dialog
+            self.assertTrue(dlg.isVisible())
+            self.assertEqual(dlg.table.columnCount(), 7)
+            self.assertEqual(dlg.table.rowCount(), 1)
+            self.assertIn("100%", dlg.stat_rate_val.text())
+            self.assertIn("4,607", dlg.stat_saved_val.text())
+            dlg.close()
+
+            # 隐藏后停止后台定时器
+            w.show_page("settings")
+            self.app.processEvents()
+            self.assertFalse(page.history_timer.isActive())
+
+    def test_freeclick_v4_cards_list_crud_region_and_step_editing(self):
+        from mhxy.qtui.role_strip import WindowState
+
+        w = self.window
+        w._apply_windows([WindowState(101, "测试甲", "ready", False, (1024, 768))], "")
+        w.select_all_button.click()
+        w.show_page("freeclick")
+        page = w.pages["freeclick"]
+        self.app.processEvents()
+
+        self.assertTrue(page.USE_V4_CARDS)
+        self.assertFalse(hasattr(page, "live_mode"))
+        self.assertFalse(page.start_button.isVisible())
+        self.assertFalse(page.stop_button.isVisible())
+        self.assertEqual(page.region_status.text(), "识别区：整窗检测")
+        self.assertEqual(page.region_badge.text(), "整窗检测")
+        self.assertEqual(page.step_count_badge.text(), "0 步")
+        # 仅有一套清单时禁用删除
+        self.assertFalse(page.delete_list_button.isEnabled())
+
+        # 新建清单并切换
+        with patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("活动二", True)):
+            page.create_list()
+        self.assertEqual(page.list_combo.count(), 2)
+        self.assertEqual(page.list_combo.currentText(), "活动二")
+        self.assertTrue(page.delete_list_button.isEnabled())
+
+        # 写入两个步骤并验证计数徽章、上下移与编辑
+        lists = copy.deepcopy(page._lists)
+        lists[1]["items"] = [
+            {"name": "步骤甲", "template": ""},
+            {"name": "步骤乙", "template": ""},
+        ]
+        self.assertTrue(page._save_lists(lists, page._selected_list_id))
+        self.assertEqual(page.step_count_badge.text(), "2 步")
+        page.view.selectRow(0)
+        self.assertTrue(page.move_step(1))
+        self.assertEqual([it["name"] for it in page.model.items], ["步骤乙", "步骤甲"])
+        self.assertTrue(page.edit_step(0, "name", "步骤丙"))
+        self.assertEqual(page.model.items[0]["name"], "步骤丙")
+
+        # 保存失败时回滚清单与步骤
+        with patch("mhxy.core.config.save_config", side_effect=OSError("磁盘只读")):
+            self.assertFalse(page.move_step(-1))
+        self.assertEqual([it["name"] for it in page.model.items], ["步骤丙", "步骤甲"])
+
+        # 运行期锁定与解锁：保留单清单不可删除护栏
+        page.delete_list()
+        self.assertEqual(page.list_combo.count(), 1)
+        self.assertFalse(page.delete_list_button.isEnabled())
+        page._set_editable(False)
+        self.assertFalse(page.list_combo.isEnabled())
+        self.assertFalse(page.delete_list_button.isEnabled())
+        page._set_editable(True)
+        self.assertTrue(page.list_combo.isEnabled())
+        self.assertFalse(page.delete_list_button.isEnabled())
+
+        # 框选识别区状态徽章切换
+        with patch("mhxy.qtui.freeclick_page.capture_item", return_value=([10, 20, 100, 80], None, "p1")), \
+             patch("mhxy.core.calib_profiles.set_task_profile"):
+            page.set_region(False)
+        self.assertEqual(page.region_status.text(), "识别区：已标定")
+        self.assertEqual(page.region_badge.text(), "已标定 ROI")
+        page.set_region(True)
+        self.assertEqual(page.region_status.text(), "识别区：整窗检测")
+        self.assertEqual(page.region_badge.text(), "整窗检测")
+
+    def test_inventory_panel_symmetric_dual_cards_modes_auto_organize_and_rollback(self):
+        from PySide6.QtWidgets import QBoxLayout
+        from mhxy.qtui.role_strip import WindowState
+
+        w = self.window
+        w._apply_windows([
+            WindowState(101, "测试甲", "ready", False, (1024, 768)),
+            WindowState(102, "测试乙", "ready", False, (1024, 768)),
+        ], "")
+        w.select_all_button.click()
+        w.show_page("general")
+        page = w.pages["general"]
+        self.app.processEvents()
+
+        self.assertTrue(page.USE_V4_CARDS)
+        self.assertFalse(hasattr(page, "live_mode"))
+        self.assertEqual(page.tool_groups, [page.team_card, page.bag_card])
+        self.assertIn("测试甲", page.team_hint.text())
+        self.assertIn("2", page.team_hint.text())
+
+        # 宽屏对称双卡（左右排布），窄窗自动折为上下排布
+        page.resize(820, 600)
+        self.app.processEvents()
+        self.assertEqual(page.cards_layout.direction(), QBoxLayout.Direction.LeftToRight)
+        page.resize(520, 600)
+        self.app.processEvents()
+        self.assertEqual(page.cards_layout.direction(), QBoxLayout.Direction.TopToBottom)
+        page.resize(820, 600)
+        self.app.processEvents()
+
+        # 队伍与背包 ModeSegment 独立切换，背包与置顶控制栏双向同步
+        self.assertEqual(page.team_mode_seg._is_dry, bool(self.cfg["tasks"]["teaming"]["dry_run"]))
+        self.assertTrue(page.bag_mode_seg._is_dry)
+        page.team_mode_seg.btn_dry.click()
+        self.app.processEvents()
+        self.assertTrue(self.cfg["tasks"]["teaming"]["dry_run"])
+        self.assertTrue(self.cfg["tasks"]["organize_bag"]["dry_run"])
+        self.assertTrue(page.team_mode_seg._is_dry)
+        self.assertTrue(page.bag_mode_seg._is_dry)
+
+        page.team_mode_seg.btn_live.click()
+        self.app.processEvents()
+        self.assertFalse(self.cfg["tasks"]["teaming"]["dry_run"])
+        self.assertTrue(self.cfg["tasks"]["organize_bag"]["dry_run"])
+        self.assertFalse(page.team_mode_seg._is_dry)
+        self.assertTrue(page.bag_mode_seg._is_dry)
+
+        page.bag_mode_seg.btn_live.click()
+        self.app.processEvents()
+        self.assertFalse(self.cfg["tasks"]["organize_bag"]["dry_run"])
+        self.assertFalse(w.cmd_mode_seg._is_dry)
+
+        w.cmd_mode_seg.btn_dry.click()
+        self.app.processEvents()
+        self.assertTrue(self.cfg["tasks"]["organize_bag"]["dry_run"])
+        self.assertTrue(page.bag_mode_seg._is_dry)
+
+        # 全局自动整理开关保存与失败回滚
+        page.auto_organize.click()
+        self.assertTrue(self.cfg["tasks"]["organize_bag"]["auto_organize"])
+        with patch("mhxy.core.config.save_config", side_effect=OSError("磁盘只读")):
+            page.auto_organize.click()
+            page.team_mode_seg.btn_dry.click()
+            page.bag_mode_seg.btn_live.click()
+        self.assertTrue(page.auto_organize.isChecked())
+        self.assertFalse(page.team_mode_seg._is_dry)
+        self.assertTrue(page.bag_mode_seg._is_dry)
+
+        # 运行期锁定同步到两个 ModeSegment 的内部缓存
+        page._set_editable(False)
+        self.assertFalse(page.team_mode_seg.isEnabled())
+        self.assertEqual(page.team_mode_seg._state_key[1], False)
+        self.assertFalse(page.bag_mode_seg.isEnabled())
+        self.assertEqual(page.bag_mode_seg._state_key[1], False)
+        page._set_editable(True)
+        self.assertTrue(page.team_mode_seg.isEnabled())
+        self.assertEqual(page.team_mode_seg._state_key[1], True)
+        self.assertTrue(page.bag_mode_seg.isEnabled())
+        self.assertEqual(page.bag_mode_seg._state_key[1], True)
+
 
 if __name__ == "__main__":
     unittest.main()

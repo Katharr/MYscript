@@ -1,10 +1,13 @@
 """寻物统计与只读明细。"""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHeaderView, QLabel, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (
+    QAbstractItemView, QBoxLayout, QDialog, QDialogButtonBox, QFrame,
+    QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
 
-from ..core.experience_history import Record, Summary
+from ..core.experience_history import Record, Summary, summarize
 from ..tasks.experience import CURRENCY
+from . import theme as T
 
 
 def duration(seconds):
@@ -34,18 +37,73 @@ def method(row: Record):
     return "未知"
 
 
+def make_stat_box(title: str, value: str = "暂无记录", tone: str = "", parent=None):
+    """创建 UI 4.0 统计指标盒，返回 (box, value_label)。"""
+    box = QFrame(parent)
+    box.setObjectName("statBox")
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(12, 9, 12, 9)
+    lay.setSpacing(2)
+    lbl = QLabel(title, box)
+    lbl.setObjectName("statLabel")
+    lbl.setWordWrap(True)
+    val = QLabel(value, box)
+    val.setObjectName("statValue")
+    val.setWordWrap(True)
+    if tone:
+        T.set_tone(val, tone)
+    lay.addWidget(lbl)
+    lay.addWidget(val)
+    return box, val
+
+
+def format_stats_fields(total: Summary | None, has_rows: bool = True, error: bool = False):
+    """生成三联统计盒的 (rate, saved, spent) 文案与语气。"""
+    if error:
+        return ("读取失败", "err"), ("—", ""), ("—", "")
+    if not has_rows or total is None:
+        return ("暂无记录", ""), ("0 金 · 0 银", ""), ("0 金 · 0 银", "")
+    if total.rate is not None:
+        rate_str = f"{total.rate:.1%}".replace(".0%", "%")
+        rate_text = f"{rate_str} ({total.successes}/{total.resolved})"
+        rate_tone = "ok" if total.rate >= 0.5 else "warn"
+    elif total.attempts:
+        rate_text, rate_tone = f"待确认 ({total.attempts}次)", "warn"
+    else:
+        rate_text, rate_tone = "未知", ""
+    saved_text = f"{total.saved['gold']:,} 金 · {total.saved['silver']:,} 银"
+    spent_text = f"{total.spent['gold']:,} 金 · {total.spent['silver']:,} 银"
+    spent_tone = "warn" if (total.spent["gold"] or total.spent["silver"]) else ""
+    return (rate_text, rate_tone), (saved_text, ""), (spent_text, spent_tone)
+
+
 class HistoryDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle("经验链 · 寻物记录")
         self.rows: list[Record] = []
-        self.resize(820, 490)
+        self.resize(840, 520)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(12)
+
+        stats_host = QWidget(self)
+        stats_host.setObjectName("cleanHost")
+        stats_row = QBoxLayout(QBoxLayout.Direction.LeftToRight, stats_host)
+        stats_row.setContentsMargins(0, 0, 0, 0)
+        stats_row.setSpacing(10)
+        rate_box, self.stat_rate_val = make_stat_box("挂机成功率", "暂无记录", parent=stats_host)
+        saved_box, self.stat_saved_val = make_stat_box("预计节省金币 / 银币", "0 金 · 0 银", parent=stats_host)
+        spent_box, self.stat_spent_val = make_stat_box("超时花费", "0 金 · 0 银", parent=stats_host)
+        for box in (rate_box, saved_box, spent_box):
+            stats_row.addWidget(box, 1)
+        layout.addWidget(stats_host)
+
         self.summary = QLabel(self)
+        self.summary.setObjectName("fieldDesc")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
+
         columns = ["时间", "角色", "环数", "需求物品", "获取方式", "结果", "实际花费"]
         self.table = QTableWidget(0, len(columns), self)
         self.table.setHorizontalHeaderLabels(columns)
@@ -53,6 +111,7 @@ class HistoryDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(self.fontMetrics().height() + 20)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -60,20 +119,46 @@ class HistoryDialog(QDialog):
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.table.setShowGrid(False)
         layout.addWidget(self.table, 1)
-        self.detail = QLabel(self)
+
+        self.detail_banner = QFrame(self)
+        self.detail_banner.setObjectName("infoBanner")
+        detail_lay = QVBoxLayout(self.detail_banner)
+        detail_lay.setContentsMargins(12, 9, 12, 9)
+        self.detail = QLabel(self.detail_banner)
+        self.detail.setObjectName("infoBannerText")
         self.detail.setWordWrap(True)
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.detail)
+        detail_lay.addWidget(self.detail)
+        layout.addWidget(self.detail_banner)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
+        close_btn = buttons.button(QDialogButtonBox.StandardButton.Close)
+        if close_btn is not None:
+            close_btn.setText("关闭")
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
         self.table.itemSelectionChanged.connect(self._show_detail)
 
-    def display(self, rows, summary):
+    def display(self, rows, summary, *, total: Summary | None = None, error: bool = False):
         selected = self.table.currentRow()
         previous = self.rows[selected].search_id if selected >= 0 else None
         self.rows = rows
         self.summary.setText(summary)
+        T.set_tone(self.summary, "error" if error else "")
+        computed = total if total is not None else (summarize(rows) if rows else None)
+        (rt, r_tone), (sv, sv_tone), (sp, sp_tone) = format_stats_fields(computed, bool(rows), error=error)
+        self.stat_rate_val.setText(rt)
+        T.set_tone(self.stat_rate_val, r_tone)
+        self.stat_saved_val.setText(sv)
+        T.set_tone(self.stat_saved_val, sv_tone)
+        self.stat_spent_val.setText(sp)
+        T.set_tone(self.stat_spent_val, sp_tone)
+
         self.table.clearContents()
         self.table.setRowCount(len(rows))
         self.table.setVisible(bool(rows))
+        self.detail_banner.setVisible(bool(rows))
         self.detail.setVisible(bool(rows))
         selected = 0
         for i, row in enumerate(rows):

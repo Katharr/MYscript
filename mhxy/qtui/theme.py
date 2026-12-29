@@ -288,6 +288,12 @@ def _style_sheet(font_height):
     QLabel#infoBannerText {{ color: {p['TEXT']}; font-size: 12px; border: none; background: transparent; }}
     QLabel#infoBannerText[tone="warn"] {{ color: {p['WARN_FG']}; }}
     QLabel#infoBannerText[tone="err"] {{ color: {p['ERR_FG']}; }}
+    QFrame#statBox {{ background: {p['BG_SUB']}; border: 1px solid {p['DIVIDER']}; border-radius: 8px; }}
+    QLabel#statLabel {{ color: {p['TEXT_DIM']}; font-size: 12px; border: none; background: transparent; }}
+    QLabel#statValue {{ color: {p['TEXT']}; font-size: 15px; font-weight: 700; border: none; background: transparent; }}
+    QLabel#statValue[tone="ok"] {{ color: {p['OK_FG']}; }}
+    QLabel#statValue[tone="warn"] {{ color: {p['WARN_FG']}; }}
+    QLabel#statValue[tone="err"] {{ color: {p['ERR_FG']}; }}
     QTableWidget#checkTable {{
         background: {p['BG_CARD']}; color: {p['TEXT']};
         border: 1px solid {p['DIVIDER']}; border-radius: 8px; outline: none;

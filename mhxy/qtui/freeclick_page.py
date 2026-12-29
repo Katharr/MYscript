@@ -4,15 +4,14 @@ import copy
 from uuid import uuid4
 
 from PySide6.QtCore import QMimeData, Qt
-from PySide6.QtWidgets import QInputDialog, QLabel, QPushButton
-from .widgets import ComboBox as QComboBox
+from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QLabel, QPushButton, QWidget
 
 from ..core import calib_profiles as calib, config as cfg_mod, vision
 from ..tasks.freeclick import FreeClickTask
+from . import theme as T
 from .inventory_items_dialog import ItemsModel, capture_item, items_view
 from .inventory_panel import _ConfigTaskPage
-from . import theme as T
-from .widgets import FlowLayout
+from .widgets import Card, ComboBox as QComboBox, FlowLayout, make_badge, update_badge
 
 
 class _StepsModel(ItemsModel):
@@ -80,50 +79,107 @@ class FreeClickPage(_ConfigTaskPage):
 
     def _build_ui(self):
         super()._build_ui()
-        bar = FlowLayout()
-        self.list_combo = QComboBox(self)
-        self.list_combo.currentIndexChanged.connect(self._select_list)
-        self.list_combo.setMinimumWidth(240)
-        self.content_layout.addWidget(self.list_combo)
-        self._edit_controls.append(self.list_combo)
+
+        # ---- 卡片 1：清单与识别区 ----
+        list_actions_host = QWidget(self)
+        list_actions_host.setObjectName("cleanHost")
+        list_actions = QHBoxLayout(list_actions_host)
+        list_actions.setContentsMargins(0, 0, 0, 0)
+        list_actions.setSpacing(6)
+        self.delete_list_button = None
         for text, callback in (("新建清单", self.create_list), ("重命名清单", self.rename_list),
                                ("删除清单", self.delete_list)):
-            button = QPushButton(text, self)
-            if text == "删除清单":
-                T.set_role(button, "danger")
+            button = QPushButton(text, list_actions_host)
+            button.setProperty("role", "danger" if text == "删除清单" else "rowAction")
             button.clicked.connect(callback)
-            bar.addWidget(button)
+            list_actions.addWidget(button)
             self._edit_controls.append(button)
-        self.content_layout.addLayout(bar)
-        tools = FlowLayout()
-        for text, callback in (("框选加截图", self.add_shot), ("重新标定", self.recalibrate),
-                               ("上移", lambda: self.move_step(-1)), ("下移", lambda: self.move_step(1)),
-                               ("删除步骤", self.delete_step), ("刷新配置", self.refresh_config)):
-            button = QPushButton(text, self)
+            if text == "删除清单":
+                self.delete_list_button = button
+
+        list_card = Card("自由点击 · 清单与识别区", "freeclick", extra_widget=list_actions_host, parent=self)
+
+        sel_row = QHBoxLayout()
+        sel_row.setContentsMargins(0, 0, 0, 0)
+        sel_row.setSpacing(8)
+        self.list_combo = QComboBox(list_card)
+        self.list_combo.currentIndexChanged.connect(self._select_list)
+        self.list_combo.setMinimumWidth(180)
+        self.list_combo.setMaximumWidth(420)
+        self._edit_controls.append(self.list_combo)
+        self.step_count_badge = make_badge("0 步", "neutral")
+        sel_row.addWidget(self.list_combo, 1)
+        sel_row.addWidget(self.step_count_badge)
+        list_card.body.addLayout(sel_row)
+
+        region_bar = FlowLayout(spacing=8)
+        self.region_status = QLabel("识别区：整窗检测", list_card)
+        self.region_status.setObjectName("fieldDesc")
+        self.region_badge = make_badge("整窗检测", "neutral")
+        region_bar.addWidget(self.region_status)
+        region_bar.addWidget(self.region_badge)
+        for text, callback in (("框选识别区", lambda: self.set_region(False)),
+                               ("恢复整窗检测", lambda: self.set_region(True))):
+            button = QPushButton(text, list_card)
+            button.setProperty("role", "rowAction")
+            button.clicked.connect(callback)
+            region_bar.addWidget(button)
+            self._edit_controls.append(button)
+        list_card.body.addLayout(region_bar)
+        self.content_layout.addWidget(list_card)
+
+        # ---- 卡片 2：步骤截图队列 ----
+        shot_actions_host = QWidget(self)
+        shot_actions_host.setObjectName("cleanHost")
+        shot_actions = QHBoxLayout(shot_actions_host)
+        shot_actions.setContentsMargins(0, 0, 0, 0)
+        shot_actions.setSpacing(6)
+        add_btn = QPushButton("框选加截图", shot_actions_host)
+        T.set_role(add_btn, "primary")
+        add_btn.clicked.connect(self.add_shot)
+        refresh_btn = QPushButton("刷新配置", shot_actions_host)
+        refresh_btn.setProperty("role", "rowAction")
+        refresh_btn.clicked.connect(self.refresh_config)
+        for btn in (add_btn, refresh_btn):
+            shot_actions.addWidget(btn)
+            self._edit_controls.append(btn)
+
+        steps_card = Card("步骤截图队列", "tasks", extra_widget=shot_actions_host, parent=self)
+
+        tools = FlowLayout(spacing=6)
+        for text, callback in (("重新标定", self.recalibrate),
+                               ("上移", lambda: self.move_step(-1)),
+                               ("下移", lambda: self.move_step(1)),
+                               ("删除步骤", self.delete_step)):
+            button = QPushButton(text, steps_card)
+            button.setProperty("role", "danger" if text == "删除步骤" else "rowAction")
             button.clicked.connect(callback)
             tools.addWidget(button)
             self._edit_controls.append(button)
-        self.content_layout.addLayout(tools)
-        region_tools = FlowLayout()
-        for text, callback in (("框选识别区", lambda: self.set_region(False)),
-                               ("识别区恢复整窗", lambda: self.set_region(True))):
-            button = QPushButton(text, self)
-            button.clicked.connect(callback)
-            region_tools.addWidget(button)
-            self._edit_controls.append(button)
-        self.content_layout.addLayout(region_tools)
+        steps_card.body.addLayout(tools)
+
+        hint = QLabel("拖动行或点上移/下移排序，双击名称编辑。", steps_card)
+        hint.setObjectName("fieldDesc")
+        hint.setWordWrap(True)
+        steps_card.body.addWidget(hint)
+
         self.model = _StepsModel(self, self.edit_step, self.reorder_step)
-        self.view = items_view(self, self.model)
+        self.view = items_view(steps_card, self.model)
+        self.view.setMinimumHeight(240)
         self.view.setDragEnabled(True)
         self.view.setAcceptDrops(True)
         self.view.setDropIndicatorShown(True)
         self.view.setDragDropMode(self.view.DragDropMode.InternalMove)
         self.view.setDragDropOverwriteMode(False)
         self.view.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self.content_layout.addWidget(self.view, 1)
         self.view.setToolTip("拖动行或点上移/下移排序，双击名称编辑。")
-        self.region_status = QLabel(self)
-        self.content_layout.addWidget(self.region_status)
+        steps_card.body.addWidget(self.view, 1)
+        self.content_layout.addWidget(steps_card, 1)
+
+    def _set_editable(self, editable):
+        super()._set_editable(editable)
+        if self.delete_list_button is not None:
+            self.delete_list_button.setEnabled(bool(editable) and len(self._lists) > 1)
 
     def refresh_config(self):
         if self._busy():
@@ -156,9 +212,14 @@ class FreeClickPage(_ConfigTaskPage):
             self.list_combo.addItem(entry.get("name", "未命名清单"), entry["id"])
         self.list_combo.setCurrentIndex(self.list_combo.findData(self._selected_list_id))
         self.list_combo.blockSignals(False)
-        self.model.replace((self._current_list() or {}).get("items") or [])
+        items = (self._current_list() or {}).get("items") or []
+        self.model.replace(items)
+        update_badge(self.step_count_badge, f"{len(items)} 步", "info" if items else "neutral")
         scene = cfg_mod.task_config(self.cfg, self.task_name).get("regions", {}).get("scene")
         self.region_status.setText("识别区：已标定" if scene else "识别区：整窗检测")
+        update_badge(self.region_badge, "已标定 ROI" if scene else "整窗检测", "info" if scene else "neutral")
+        if self.delete_list_button is not None:
+            self.delete_list_button.setEnabled(not self._busy() and len(self._lists) > 1)
 
     def _save_lists(self, lists, selected, *, draft=None, image=None, profile=None, move=None):
         draft = self._draft() if draft is None else draft
