@@ -100,9 +100,9 @@ class QtReadabilityTests(unittest.TestCase):
         bar.setValue(bar.maximum())
         self.app.processEvents()
         self.assertGreater(bar.value(), 0)
-        self.assertTrue(page.calibration_details.isVisible())
-        bottom = page.calibration_details.mapTo(
-            page.body_scroll.viewport(), page.calibration_details.rect().bottomLeft()
+        self.assertTrue(page.readiness_table.isVisible())
+        bottom = page.readiness_table.mapTo(
+            page.body_scroll.viewport(), page.readiness_table.rect().bottomLeft()
         ).y()
         self.assertLessEqual(bottom, page.body_scroll.viewport().height())
 
@@ -111,7 +111,10 @@ class QtReadabilityTests(unittest.TestCase):
         window.show_page("dungeon")
         self.app.processEvents()
         page = window.pages["dungeon"]
-        label = page.form.labelForField(page.dungeon_combo)
+        label = next(
+            lbl for lbl in page.findChildren(QWidget)
+            if lbl.objectName() == "fieldTitle" and lbl.text() == "选择目标副本"
+        )
         self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
         self.assertGreaterEqual(page.dungeon_combo.width(), 220)
 
@@ -124,7 +127,9 @@ class QtReadabilityTests(unittest.TestCase):
         self.app.processEvents()
         self.assertLessEqual(window.height(), 540)
         self.assertLessEqual(window.minimumHeight(), 540)
-        self.assertTrue(window.pages["dungeon"].rect().contains(window.pages["dungeon"].stop_button.geometry()))
+        self.assertTrue(window.cmd_bar.isVisible())
+        self.assertTrue(window.rect().contains(window.cmd_bar.geometry()))
+        self.assertTrue(window.cmd_bar.rect().contains(window.cmd_action_btn.geometry()))
 
     def test_name_column_keeps_space_when_data_is_empty_or_long(self):
         window = self.window()

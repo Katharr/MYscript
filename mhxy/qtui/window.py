@@ -695,8 +695,17 @@ class MainWindow(QMainWindow):
             return False, "检测失败", "err", "窗口检测失败，请刷新后重试。"
         if sel_cnt == 0:
             return False, "未选角色", "err", "尚未勾选执行角色窗口，请在左侧编队中至少勾选 1 个角色。"
-        if key == "dungeon" and not cap_in:
-            return False, "队长未参战", "err", "全局队长未包含在本次勾选的执行角色中。"
+        if key == "dungeon":
+            if not cap_in:
+                return False, "队长未参战", "err", "全局队长未包含在本次勾选的执行角色中。"
+            tc = cfg_mod.task_config(self.cfg, self._effective_task_namespace("dungeon"))
+            if not tc.get("skip_team", False) and sel_cnt < 2:
+                return (
+                    False,
+                    "需≥2角色",
+                    "err",
+                    "参战窗口不足：自动组队刷副本至少需勾选 2 个角色（或开启「已组队」跳过组队握手）。",
+                )
         return True, "就绪可运行", "ok", ""
 
     def _refresh_task_rail(self, locked: bool):

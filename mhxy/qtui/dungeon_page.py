@@ -1,6 +1,6 @@
-"""刷副本 Qt 页面。
+"""刷副本 Qt 页面（UI 4.0 双卡片化布局）。
 
-页面只负责选择已注册的副本、编辑该副本的运行选项和展示前置条件；
+页面只负责选择已注册的副本、编辑该副本的运行选项和展示三维就绪诊断；
 副本任务、组队握手以及解散流程继续由 ``mhxy.tasks`` 和 ``core.teaming`` 执行。
 """
 
@@ -8,12 +8,11 @@ import copy
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QPushButton, QTextBrowser, QWidget, QVBoxLayout,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
-from .widgets import ComboBox as QComboBox
 
-from ..core import config as cfg_mod
 from ..core import calibration
+from ..core import config as cfg_mod
 from ..core import leader_history as lh
 from ..core import vision
 from ..core.teaming import (
@@ -23,9 +22,13 @@ from ..core.teaming import (
 )
 from ..tasks import get_task
 from ..tasks.base import dungeon_tasks
+from . import theme as T
 from .role_window_page import target_indices
 from .task_page import TaskPage
-from .widgets import FlowLayout
+from .widgets import (
+    Card, CheckTable, ComboBox as QComboBox, ToggleSwitch,
+    field_row, make_badge, update_badge,
+)
 
 
 class LeaderIdSelector(QWidget):
@@ -35,20 +38,27 @@ class LeaderIdSelector(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("cleanHost")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
         row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
         self.combo = QComboBox(self)
         self.combo.setObjectName("leaderIdCombo")
+        self.combo.setMinimumWidth(140)
         self.combo.currentIndexChanged.connect(self._activate)
         row.addWidget(self.combo, 1)
         self.refresh_button = QPushButton("刷新", self)
-        self.refresh_button.clicked.connect(self.refresh)
-        row.addWidget(self.refresh_button)
-        row.addStretch(1)
+        self.refresh_button.setProperty("role", "rowAction")
+        self.refresh_button.clicked.connect(lambda: self.refresh())
+        row.addWidget(self.refresh_button, 0)
         layout.addLayout(row)
         self.status = QLabel("暂无队长 ID", self)
-        self.status.setProperty("role", "muted")
+        self.status.setObjectName("fieldDesc")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.cfg = None
@@ -104,6 +114,7 @@ class DungeonPage(TaskPage):
     TITLE = "刷副本"
     LOG_SOURCE = "刷副本"
     START_TEXT = "开始刷副本"
+    USE_V4_CARDS = True
     config_changed = Signal(object)
     calibration_ready = Signal(str)
 
@@ -112,7 +123,13 @@ class DungeonPage(TaskPage):
         self._dungeon_names = [task.name for task in self._dungeons]
         self._selected = None
         self._window_snapshot = ([], "")
+        self._window_error = ""
+        self._selected_count = 0
+        self._captain_in = False
+        self._captain_label = "未指定"
         self._calibration_dialog = None
+        self._calibration_missing = None
+        self._calibration_ok = False
         self._summary = ""
         self._last_readiness_key = None
         self._last_show_key = None
@@ -122,51 +139,104 @@ class DungeonPage(TaskPage):
     def _build_ui(self):
         super()._build_ui()
 
-        self.dungeon_combo = QComboBox(self)
+        # ---- 卡片 1：队伍与副本编排 ----
+        plan_card = Card("刷副本 · 队伍与副本编排", "dungeon", parent=self)
+
+        self.dungeon_combo = QComboBox(plan_card)
         self.dungeon_combo.setObjectName("dungeonCombo")
         self.dungeon_combo.currentIndexChanged.connect(self._select_dungeon)
-        self.add_control("选择副本", self.dungeon_combo)
+        plan_card.body.addWidget(field_row(
+            "选择目标副本", "从已注册的副本任务中选择挑战目标", self.dungeon_combo,
+        ))
 
-
-        self.live_mode = QCheckBox("实战模式", self)
-        self.live_mode.setToolTip("关闭时只做识别自检，不发送游戏输入")
-        self.live_mode.toggled.connect(self._save_options)
-        self.add_control("运行模式", self.live_mode)
-
-        self.skip_team = QCheckBox("已组队", self)
-        self.skip_team.setToolTip("跳过组队，直接开刷")
-        self.skip_team.toggled.connect(self._save_options)
-        self.add_control("组队方式", self.skip_team)
-        self.auto_disband = QCheckBox("跑完解散队伍", self)
-        self.auto_disband.setToolTip("所有所选角色退出队伍")
-        self.auto_disband.toggled.connect(self._save_options)
-        self.add_control("收尾方式", self.auto_disband)
-
-        tools = FlowLayout()
-        self.refresh_button = QPushButton("刷新配置", self)
-        self.refresh_button.clicked.connect(lambda: (setattr(self, "_last_readiness_key", None), setattr(self, "_last_show_key", None), self.refresh_config()))
-        tools.addWidget(self.refresh_button)
-        self.calibration_button = QPushButton("标定清单 / 状态", self)
-        self.calibration_button.clicked.connect(self._open_calibration)
-        tools.addWidget(self.calibration_button)
-        self.content_layout.addLayout(tools)
-
-        leader_title = QLabel("队长 ID 库", self)
-        leader_title.setProperty("role", "muted")
-        self.content_layout.addWidget(leader_title)
-        self.leader_selector = LeaderIdSelector(self)
+        self.leader_selector = LeaderIdSelector(plan_card)
         self.leader_selector.changed.connect(self._leader_changed)
-        self.content_layout.addWidget(self.leader_selector)
+        plan_card.body.addWidget(field_row(
+            "队长 ID 库", "队员申请入队时按此截图核验队长 ID", self.leader_selector,
+        ))
 
-        self.readiness = QLabel("正在检查运行条件…", self)
+        self.skip_team = ToggleSwitch(False, plan_card)
+        self.skip_team.setToolTip("跳过组队，直接开刷")
+        self.skip_team.toggled.connect(self._on_skip_team_toggled)
+        plan_card.body.addWidget(field_row(
+            "已组队（跳过组队握手）", "队伍已在游戏内组好时开启，直接带队进本", self.skip_team,
+        ))
+
+        self.auto_disband = ToggleSwitch(False, plan_card)
+        self.auto_disband.setToolTip("所有所选角色退出队伍")
+        self.auto_disband.toggled.connect(self._on_auto_disband_toggled)
+        plan_card.body.addWidget(field_row(
+            "跑完自动解散队伍", "通关后所有参战角色退队，衔接后续单人任务", self.auto_disband,
+            with_divider=False,
+        ))
+        self.content_layout.addWidget(plan_card)
+
+        # ---- 卡片 2：三维组队与副本就绪诊断 ----
+        actions_host = QWidget(self)
+        actions_host.setObjectName("cleanHost")
+        actions = QHBoxLayout(actions_host)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(6)
+        self.team_calib_button = QPushButton("组队标定", actions_host)
+        self.team_calib_button.setProperty("role", "rowAction")
+        self.team_calib_button.clicked.connect(lambda: self._open_calibration("teaming"))
+        self.calibration_button = QPushButton("副本标定", actions_host)
+        self.calibration_button.setProperty("role", "rowAction")
+        self.calibration_button.clicked.connect(lambda: self._open_calibration())
+        self.refresh_button = QPushButton("刷新自检", actions_host)
+        self.refresh_button.setProperty("role", "rowAction")
+        self.refresh_button.clicked.connect(self._force_refresh)
+        actions.addWidget(self.team_calib_button)
+        actions.addWidget(self.calibration_button)
+        actions.addWidget(self.refresh_button)
+
+        diag_card = Card("三维组队与副本就绪诊断", "calibration", extra_widget=actions_host, parent=self)
+
+        self.readiness_banner = QFrame(diag_card)
+        self.readiness_banner.setObjectName("infoBanner")
+        bl = QHBoxLayout(self.readiness_banner)
+        bl.setContentsMargins(12, 9, 12, 9)
+        bl.setSpacing(8)
+        self.readiness = QLabel("正在检查运行条件…", self.readiness_banner)
+        self.readiness.setObjectName("infoBannerText")
         self.readiness.setWordWrap(True)
         self.readiness.setTextFormat(Qt.TextFormat.PlainText)
-        self.content_layout.addWidget(self.readiness)
-        self.calibration_details = QTextBrowser(self)
-        self.calibration_details.setReadOnly(True)
-        self.calibration_details.setMinimumHeight(120)
-        self.content_layout.addWidget(self.calibration_details, 1)
+        self.readiness_badge = make_badge("检查中", "neutral")
+        bl.addWidget(self.readiness, 1)
+        bl.addWidget(self.readiness_badge, 0)
+        diag_card.body.addWidget(self.readiness_banner)
+
+        self.readiness_table = CheckTable(["诊断维度", "完成度 / 详情", "状态"], diag_card)
+        diag_card.body.addWidget(self.readiness_table)
+
+        self.content_layout.addWidget(diag_card)
+        self.content_layout.addStretch(1)
         self.calibration_ready.connect(self._apply_summary, Qt.ConnectionType.QueuedConnection)
+
+    def _force_refresh(self):
+        self._last_readiness_key = None
+        self._last_show_key = None
+        self.refresh_config()
+
+    def _set_banner(self, text: str, badge_text: str, badge_tone: str, banner_tone: str = ""):
+        self.readiness.setText(text)
+        update_badge(self.readiness_badge, badge_text, badge_tone)
+        T.set_tone(self.readiness_banner, banner_tone)
+        T.set_tone(self.readiness, banner_tone)
+
+    def _on_skip_team_toggled(self, _checked: bool):
+        if not self._save_options():
+            old = bool(cfg_mod.task_config(self.cfg, self._selected).get("skip_team", False)) if self._selected else False
+            self.skip_team.blockSignals(True)
+            self.skip_team.setChecked(old)
+            self.skip_team.blockSignals(False)
+
+    def _on_auto_disband_toggled(self, _checked: bool):
+        if not self._save_options():
+            old = bool(cfg_mod.task_config(self.cfg, self._selected).get("auto_disband", False)) if self._selected else False
+            self.auto_disband.blockSignals(True)
+            self.auto_disband.setChecked(old)
+            self.auto_disband.blockSignals(False)
 
     @property
     def selected_task(self):
@@ -176,6 +246,22 @@ class DungeonPage(TaskPage):
             if getattr(task, "name", None) == self._selected:
                 return task
         return get_task(self._selected)
+
+    def is_dry_run(self) -> bool:
+        namespace = self._selected or self.TASK_NAME
+        return bool(cfg_mod.task_config(self.cfg, namespace).get("dry_run", True))
+
+    def set_dry_run(self, is_dry: bool) -> None:
+        if (self._start_pending or self._runtime_running()
+                or getattr(self, "_calibration_dialog", None) is not None
+                or not self._selected):
+            return
+        self._save_options(dry_run=bool(is_dry))
+
+    def calibration_readiness(self):
+        if self._calibration_missing is None:
+            return None
+        return (self._calibration_missing, self._calibration_ok)
 
     def refresh_config(self):
         if getattr(self, "_start_pending", False) or self._runtime_running():
@@ -195,13 +281,14 @@ class DungeonPage(TaskPage):
         self.task_factory = task
         self._populate_dungeons()
         tc = cfg_mod.task_config(self.cfg, self._selected) if self._selected else {}
-        for control, value in ((self.live_mode, not tc.get("dry_run", True)),
-                               (self.skip_team, bool(tc.get("skip_team", False))),
-                               (self.auto_disband, bool(tc.get("auto_disband", False)))):
+        for control, value in (
+            (self.skip_team, bool(tc.get("skip_team", False))),
+            (self.auto_disband, bool(tc.get("auto_disband", False))),
+        ):
             control.blockSignals(True)
             control.setChecked(value)
             control.blockSignals(False)
-        self.mode_label.setText("实战" if self.live_mode.isChecked() else "演练")
+        self.mode_label.setText("演练" if tc.get("dry_run", True) else "实战")
         self.leader_selector.refresh(self.cfg)
         if self._window_snapshot:
             self.update_windows(*self._window_snapshot)
@@ -221,24 +308,25 @@ class DungeonPage(TaskPage):
         self.dungeon_combo.setCurrentIndex(row if row >= 0 else (-1 if not self._dungeons else 0))
         self.dungeon_combo.blockSignals(False)
 
-    def _save_options(self, _checked=False):
+    def _save_options(self, _checked=False, *, dry_run=None):
         if self._start_pending or self._runtime_running() or not self._selected:
             return False
         try:
             cfg = copy.deepcopy(self.cfg) if self._cfg_supplied else cfg_mod.load_config()
             tc = cfg_mod.task_config(cfg, self._selected)
-            tc["dry_run"] = not self.live_mode.isChecked()
+            if dry_run is not None:
+                tc["dry_run"] = bool(dry_run)
             tc["skip_team"] = self.skip_team.isChecked()
             tc["auto_disband"] = self.auto_disband.isChecked()
             cfg_mod.set_task_config(cfg, self._selected, tc)
             cfg_mod.save_config(cfg)
         except Exception as exc:
-            self.readiness.setText("保存失败：" + str(exc))
+            self._set_banner("保存失败：" + str(exc), "保存失败", "err", "err")
             return False
         self.cfg = cfg
-        self.mode_label.setText("实战" if self.live_mode.isChecked() else "演练")
+        self.mode_label.setText("演练" if tc.get("dry_run", True) else "实战")
         self.config_changed.emit(copy.deepcopy(cfg))
-        self._render_readiness()
+        self._render_readiness(force=True)
         return True
 
     def _select_dungeon(self, row):
@@ -254,8 +342,8 @@ class DungeonPage(TaskPage):
             cfg_mod.set_task_config(cfg, self.TASK_NAME, hub)
             cfg_mod.save_config(cfg)
         except Exception as exc:
-            self.readiness.setText("切换副本失败：" + str(exc))
-            self.refresh_config()
+            self._populate_dungeons()
+            self._set_banner("切换副本失败：" + str(exc), "保存失败", "err", "err")
             return
         self.cfg = cfg
         self._selected = selected
@@ -272,20 +360,23 @@ class DungeonPage(TaskPage):
     def _leader_changed(self, cfg):
         self.cfg = cfg
         self.config_changed.emit(copy.deepcopy(cfg))
-        self._render_readiness()
+        self._render_readiness(force=True)
 
     def update_windows(self, states, error=""):
         self._window_snapshot = (states, error)
+        self._window_error = str(error or "")
         indices = target_indices(self.cfg.get("targets") or {}, len(states), apply_limit=True, states=states)
-        self._selected_count = len(indices)
+        selected_hwnds = {states[i].hwnd for i in indices if states[i].status != "failed"}
+        self._selected_count = len(selected_hwnds)
         captain_hwnd = (self.cfg.get("targets") or {}).get("captain_hwnd")
-        self._captain_label = next((state.label for state in states if state.hwnd == captain_hwnd), "—")
+        self._captain_in = captain_hwnd is not None and captain_hwnd in selected_hwnds
+        self._captain_label = next((state.label for state in states if state.hwnd == captain_hwnd), "未指定")
         if error:
             self.window_status.setText("窗口检测失败：" + str(error))
-        elif not indices:
+        elif not selected_hwnds:
             self.window_status.setText("未选目标窗口")
         else:
-            self.window_status.setText("已选 " + str(len(indices)) + " 个目标窗口")
+            self.window_status.setText(f"已选 {len(selected_hwnds)} 个目标窗口")
         self._render_readiness()
 
     def _required_calibration(self):
@@ -308,6 +399,11 @@ class DungeonPage(TaskPage):
         tdone = sum(self._template_ready(templates.get(key)) for key in TEAM_REQUIRED_TEMPLATES)
         return rdone, len(TEAM_REQUIRED_REGIONS), tdone, len(TEAM_REQUIRED_TEMPLATES)
 
+    def _disband_calibration(self):
+        templates = cfg_mod.task_config(self.cfg, "teaming").get("templates", {})
+        done = sum(self._template_ready(templates.get(key)) for key in DISBAND_REQUIRED_TEMPLATES)
+        return done, len(DISBAND_REQUIRED_TEMPLATES)
+
     @staticmethod
     def _template_ready(path):
         if not path:
@@ -322,8 +418,10 @@ class DungeonPage(TaskPage):
         tasks_cfg = cfg.get("tasks") if isinstance(cfg.get("tasks"), dict) else {}
         return (
             self._selected,
-            getattr(self, "_selected_count", 0),
-            getattr(self, "_captain_label", "—"),
+            self._selected_count,
+            self._captain_in,
+            self._captain_label,
+            self._window_error,
             cfg_mod._clone_json(tasks_cfg.get(self._selected)) if self._selected else None,
             cfg_mod._clone_json(tasks_cfg.get("teaming")),
             cfg_mod._clone_json(tasks_cfg.get("common")),
@@ -338,37 +436,102 @@ class DungeonPage(TaskPage):
         if not force and readiness_key == self._last_readiness_key:
             return
         self._last_readiness_key = readiness_key
-        n = getattr(self, "_selected_count", 0)
+        n = self._selected_count
         if not self._selected:
             text = "未收录副本：请先注册一个 is_dungeon=True 的副本任务。"
-            self.readiness.setText(text)
-            self.calibration_details.setPlainText(text)
+            self._calibration_missing = None
+            self._calibration_ok = False
+            self._summary = text
+            self._set_banner(text, "未收录副本", "err", "err")
+            self.readiness_table.set_rows([])
+            self.readiness_changed.emit()
             return
+
         rdone, rneed, tdone, tneed = self._required_calibration()
         trdone, trneed, ttdone, ttneed = self._team_calibration()
+        ddone, dneed = self._disband_calibration()
         tc = cfg_mod.task_config(self.cfg, self._selected)
-        lines = [f"副本标定（{self._selected_title()}）：区域 {rdone}/{rneed}，模板 {tdone}/{tneed}"]
         skip = bool(tc.get("skip_team", False))
-        if skip:
-            lines.append("组队标定：已组队，本次跳过组队（无需组队标定）")
-        else:
-            lines.append(f"组队标定：区域 {trdone}/{trneed}，模板 {ttdone}/{ttneed}")
-        lines.append(f"已选 {n} 个号，队长={getattr(self, '_captain_label', '—')}")
-        if not n:
-            summary = "未选窗口：请先在顶部选择目标窗口。"
+        auto_disband = bool(tc.get("auto_disband", False))
+
+        missing_d = (rneed - rdone) + (tneed - tdone)
+        missing_t = 0 if skip else (trneed - trdone) + (ttneed - ttdone)
+        missing_dis = (dneed - ddone) if auto_disband else 0
+        total_missing = missing_d + missing_t + missing_dis
+        self._calibration_missing = total_missing
+
+        # 三维诊断表
+        rows = [
+            [
+                f"副本专属标定（{self._selected_title()}）",
+                f"区域 {rdone}/{rneed} · 模板 {tdone}/{tneed}",
+                make_badge("齐全" if missing_d == 0 else f"缺 {missing_d} 项",
+                           "ok" if missing_d == 0 else "warn"),
+            ],
+            [
+                "全局组队标定",
+                "已组队，本次跳过组队握手" if skip else f"区域 {trdone}/{trneed} · 模板 {ttdone}/{ttneed}",
+                make_badge("免检", "neutral") if skip else make_badge(
+                    "齐全" if missing_t == 0 else f"缺 {missing_t} 项",
+                    "ok" if missing_t == 0 else "warn",
+                ),
+            ],
+            [
+                "跑完解散模板",
+                f"退出/建队模板 {ddone}/{dneed}" if auto_disband else "未启用跑完解散队伍",
+                make_badge("未启用", "neutral") if not auto_disband else make_badge(
+                    "就绪" if missing_dis == 0 else f"缺 {missing_dis} 项",
+                    "ok" if missing_dis == 0 else "warn",
+                ),
+            ],
+        ]
+        self.readiness_table.set_rows(rows)
+
+        # 拦截提示优先级与置顶控制栏一致
+        cap_txt = f"全局队长：{self._captain_label}"
+        if self._window_error:
+            summary = f"窗口检测失败：{self._window_error}"
+            badge_text, badge_tone, banner_tone = "检测失败", "err", "err"
+            self._calibration_ok = False
+        elif n == 0:
+            summary = f"{cap_txt} · 尚未勾选参战窗口，请在左侧编队中至少勾选 1 个角色。"
+            badge_text, badge_tone, banner_tone = "未选角色", "err", "err"
+            self._calibration_ok = False
+        elif not self._captain_in:
+            summary = f"{cap_txt} 未勾选参战，请先在左侧角色编队中勾选队长。"
+            badge_text, badge_tone, banner_tone = "队长未参战", "err", "err"
+            self._calibration_ok = False
         elif not skip and n < 2:
-            summary = "未选窗口：组队需要至少 2 个目标窗口。"
-        elif not skip and (trdone < trneed or ttdone < ttneed):
-            summary = "缺组队标定：请在组队标定中补齐必要区域和模板。"
-        elif rdone < rneed or tdone < tneed:
-            summary = "缺副本标定：请在本页查看标定清单并补齐必要项目。"
-        elif tc.get("auto_disband") and not self._has_disband_template():
-            summary = "缺解散标定：已勾选跑完解散，但未找到退出队伍模板。"
+            summary = f"{cap_txt} · 参战窗口不足（当前 {n} 个），自动组队至少需 2 个角色或开启「已组队」。"
+            badge_text, badge_tone, banner_tone = "需≥2角色", "err", "err"
+            self._calibration_ok = False
+        elif missing_t > 0:
+            summary = f"{cap_txt} · 缺组队标定：请在「组队标定」中补齐 {missing_t} 项必要区域或模板。"
+            badge_text, badge_tone, banner_tone = f"缺 {total_missing} 项标定", "warn", "warn"
+            self._calibration_ok = False
+        elif missing_d > 0:
+            summary = f"{cap_txt} · 缺副本标定：请在「副本标定」中补齐 {missing_d} 项必要项目。"
+            badge_text, badge_tone, banner_tone = f"缺 {total_missing} 项标定", "warn", "warn"
+            self._calibration_ok = False
+        elif missing_dis > 0:
+            summary = f"{cap_txt} · 缺解散标定：已开启跑完解散，请补齐退出/建队模板。"
+            badge_text, badge_tone, banner_tone = f"缺 {total_missing} 项标定", "warn", "warn"
+            self._calibration_ok = False
         else:
-            summary = "可运行：启动检查还会再次确认窗口、组队和副本条件。"
-        self._summary = summary + "\n" + "\n".join(lines)
-        self.readiness.setText(summary)
-        self.calibration_details.setPlainText(self._summary)
+            summary = f"{cap_txt} · 已选 {n} 个参战窗口，三维条件就绪可运行。"
+            badge_text, badge_tone, banner_tone = "就绪可运行", "ok", ""
+            self._calibration_ok = True
+
+        lines = [
+            summary,
+            f"副本标定（{self._selected_title()}）：区域 {rdone}/{rneed}，模板 {tdone}/{tneed}",
+            "组队标定：已组队，本次跳过组队" if skip else f"组队标定：区域 {trdone}/{trneed}，模板 {ttdone}/{ttneed}",
+            f"解散模板：{ddone}/{dneed}" if auto_disband else "解散模板：未启用",
+            f"已选 {n} 个号，队长={self._captain_label}",
+        ]
+        self._summary = "\n".join(lines)
+        self._set_banner(summary, badge_text, badge_tone, banner_tone)
+        self.readiness_changed.emit()
 
     @Slot(str)
     def _apply_summary(self, summary):
@@ -377,16 +540,16 @@ class DungeonPage(TaskPage):
             return
         self._summary = str(summary)
         self.readiness.setText(self._summary.split("\n", 1)[0])
-        self.calibration_details.setPlainText(self._summary)
 
     def _has_disband_template(self):
-        templates = cfg_mod.task_config(self.cfg, "teaming").get("templates", {})
-        return all(self._template_ready(templates.get(key)) for key in DISBAND_REQUIRED_TEMPLATES)
+        done, need = self._disband_calibration()
+        return done == need
 
-    def _open_calibration(self, *args):
+    def _open_calibration(self, task_name=None):
         from .calibration_dialog import open_calibration
 
-        open_calibration(self)
+        target = task_name if isinstance(task_name, str) else self._selected
+        open_calibration(self, target)
 
     def _make_runner(self):
         self.refresh_config()
@@ -397,15 +560,23 @@ class DungeonPage(TaskPage):
         return super()._make_runner()
 
     def _set_editable(self, enabled):
-        for widget in (self.dungeon_combo, self.live_mode,
-                       self.skip_team, self.auto_disband, self.refresh_button,
-                       self.calibration_button, self.leader_selector):
+        for widget in (
+            self.dungeon_combo, self.skip_team, self.auto_disband,
+            self.refresh_button, self.calibration_button, self.team_calib_button,
+            self.leader_selector,
+        ):
             widget.setEnabled(bool(enabled))
 
     @Slot(bool, object)
     def _start_result(self, ok, problems):
         super()._start_result(ok, problems)
         if not self._closed:
+            self._set_editable(not self._start_pending and not self._runtime_running())
+
+    def _pump(self):
+        if not getattr(self, "log_consumption_paused", False) and self.runner is not None:
+            super()._pump()
+        if self._visible and not self._closed:
             self._set_editable(not self._start_pending and not self._runtime_running())
 
     def showEvent(self, event):
@@ -416,4 +587,3 @@ class DungeonPage(TaskPage):
         if key != self._last_show_key:
             self._last_show_key = key
             self.refresh_config()
-

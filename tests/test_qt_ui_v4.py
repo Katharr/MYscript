@@ -449,12 +449,22 @@ class UiV4MainWindowTests(unittest.TestCase):
     def test_dungeon_lazy_mode_and_general_unselected_status_are_accurate(self):
         from mhxy.qtui.role_strip import WindowState
 
-        # 尚未打开刷副本页时，选中副本若为实战，任务列表应正确反映实战
+        # 尚未打开刷副本页时，仅 1 个窗口且未开启已组队，左侧任务行应提示需≥2角色
         self.cfg["tasks"]["dungeon"]["selected"] = "taohaiqu"
-        C.set_task_config(self.cfg, "taohaiqu", {"dry_run": False})
+        C.set_task_config(self.cfg, "taohaiqu", {"dry_run": False, "skip_team": False})
         w = self.window
         w.cfg = copy.deepcopy(self.cfg)
         w._apply_windows([WindowState(101, "测试甲", "ready")], "")
+        w.select_all_button.click()
+        w._update_strip()
+        self.assertNotIn("dungeon", w.pages)
+        self.assertEqual(w.task_nav_items["dungeon"].sub_lbl.text(), "需≥2角色")
+
+        # 补充第 2 个窗口且全选（含队长），未打开刷副本页时应准确反映实战
+        w._apply_windows([
+            WindowState(101, "测试甲", "ready"),
+            WindowState(102, "测试乙", "ready"),
+        ], "")
         w.select_all_button.click()
         w._update_strip()
         self.assertNotIn("dungeon", w.pages)
@@ -469,6 +479,224 @@ class UiV4MainWindowTests(unittest.TestCase):
         w.show_page("general")
         self.app.processEvents()
         self.assertIn("整理背包", w.cmd_action_btn.text())
+
+    def test_dungeon_v4_cards_interceptions_options_and_rollback(self):
+        from mhxy.qtui.role_strip import WindowState
+        from mhxy.qtui.widgets import ToggleSwitch
+
+        w = self.window
+        w._apply_windows([
+            WindowState(101, "测试甲", "ready", False, (1024, 768)),
+            WindowState(102, "测试乙", "ready", False, (1024, 768)),
+        ], "")
+        w.select_all_button.click()
+        w.show_page("dungeon")
+        page = w.pages["dungeon"]
+        self.app.processEvents()
+
+        # UI 4.0 卡片化：无旧底部启动栏与重复 live_mode 复选框
+        self.assertTrue(page.USE_V4_CARDS)
+        self.assertFalse(hasattr(page, "live_mode"))
+        self.assertFalse(page.start_button.isVisible())
+        self.assertFalse(page.stop_button.isVisible())
+        self.assertIsInstance(page.skip_team, ToggleSwitch)
+        self.assertIsInstance(page.auto_disband, ToggleSwitch)
+        self.assertEqual(page.readiness_table.rowCount(), 3)
+
+        # 队长未勾选参战时，置顶控制栏与三维诊断卡同步拦截
+        w._toggle_window(w.selection.captain)
+        self.app.processEvents()
+        self.assertFalse(w.cmd_action_btn.isEnabled())
+        self.assertIn("队长未参战", page.readiness_badge.text())
+        self.assertIn("队长", page.readiness.text())
+        self.assertEqual(page.readiness_banner.property("tone"), "err")
+        self.assertEqual(w.task_nav_items["dungeon"].sub_lbl.text(), "队长未参战")
+
+        # 仅 1 个参战角色（队长已参战）且未开已组队时，置顶栏与诊断卡同步拦截人数不足
+        w.select_all_button.click()
+        other = next(h for h in w.selection.order if h != w.selection.captain)
+        w._toggle_window(other)
+        self.app.processEvents()
+        self.assertFalse(w.cmd_action_btn.isEnabled())
+        self.assertEqual(w.task_nav_items["dungeon"].sub_lbl.text(), "需≥2角色")
+        self.assertIn("需≥2角色", page.readiness_badge.text())
+        self.assertEqual(page.readiness_banner.property("tone"), "err")
+
+        # 开启「已组队」后解除人数拦截，组队维度显示免检
+        page.skip_team.click()
+        self.app.processEvents()
+        self.assertTrue(C.task_config(self.cfg, page._selected)["skip_team"])
+        self.assertTrue(w.cmd_action_btn.isEnabled())
+        self.assertIn("跳过组队", page.readiness_table.item(1, 1).text())
+
+        # 开启「跑完自动解散队伍」，第三维度显示模板检测状态
+        page.auto_disband.click()
+        self.app.processEvents()
+        self.assertTrue(C.task_config(self.cfg, page._selected)["auto_disband"])
+        self.assertIn("模板", page.readiness_table.item(2, 1).text())
+
+        # 置顶控制栏演练/实战双向同步，且保存失败时回滚
+        self.assertTrue(page.is_dry_run())
+        w.cmd_mode_seg.btn_live.click()
+        self.app.processEvents()
+        self.assertFalse(C.task_config(self.cfg, page._selected)["dry_run"])
+        self.assertFalse(page.is_dry_run())
+
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            page.set_dry_run(True)
+            page.skip_team.click()
+            page.auto_disband.click()
+        self.app.processEvents()
+        self.assertFalse(page.is_dry_run())
+        self.assertTrue(page.skip_team.isChecked())
+        self.assertTrue(page.auto_disband.isChecked())
+        self.assertIn("保存失败", page.readiness.text())
+
+        # 切换副本时保存失败回滚下拉框
+        if page.dungeon_combo.count() > 1:
+            orig_idx = page.dungeon_combo.currentIndex()
+            other_idx = 1 if orig_idx == 0 else 0
+            with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+                page.dungeon_combo.setCurrentIndex(other_idx)
+            self.assertEqual(page.dungeon_combo.currentIndex(), orig_idx)
+            self.assertIn("切换副本失败", page.readiness.text())
+
+        # 标定按钮传递对应任务名（兼容 Qt clicked(bool) 参数）
+        with patch("mhxy.qtui.calibration_dialog.open_calibration") as open_cal:
+            page.team_calib_button.click()
+            open_cal.assert_called_with(page, "teaming")
+            page.calibration_button.click()
+            open_cal.assert_called_with(page, page._selected)
+
+        # 运行期锁定所有编辑控件
+        page._start_pending = True
+        page._set_editable(False)
+        for widget in (
+            page.dungeon_combo, page.skip_team, page.auto_disband,
+            page.refresh_button, page.calibration_button, page.team_calib_button,
+            page.leader_selector,
+        ):
+            self.assertFalse(widget.isEnabled())
+        page._start_pending = False
+        page._set_editable(True)
+
+        # 切换暗色主题不报错
+        w.theme_toggle_button.click()
+        self.app.processEvents()
+        self.assertEqual(page.property("role"), "v4page")
+
+    def test_sniper_v4_cards_watchlist_crud_progress_and_sync(self):
+        import numpy as np
+        from mhxy.qtui.role_strip import WindowState
+
+        tpl_path = Path(self.temp.name) / "templates" / "snipe_item.png"
+        tpl_path.parent.mkdir(parents=True, exist_ok=True)
+        tpl_path.write_bytes(b"placeholder")
+        self.cfg["tasks"]["sniper"]["watchlist"] = [
+            {"name": "旧特技装备", "template": str(tpl_path), "max_price": None},
+        ]
+        self.cfg["tasks"]["sniper"].setdefault("templates_calib", {})["旧特技装备"] = 1
+
+        thumb_patch = patch("mhxy.qtui.sniper_page._load_thumb", return_value=None)
+        thumb_patch.start()
+        self.addCleanup(thumb_patch.stop)
+
+        w = self.window
+        w.cfg = copy.deepcopy(self.cfg)
+        w._apply_windows([WindowState(101, "测试甲", "ready", False, (1024, 768))], "")
+        w.select_all_button.click()
+        w.show_page("sniper")
+        page = w.pages["sniper"]
+        self.app.processEvents()
+
+        # UI 4.0 卡片化：无旧底部启动栏与重复 live_mode 复选框
+        self.assertTrue(page.USE_V4_CARDS)
+        self.assertFalse(hasattr(page, "live_mode"))
+        self.assertFalse(page.start_button.isVisible())
+        self.assertFalse(page.stop_button.isVisible())
+
+        # 5 个核心模板 + 1 个自定义监控装备 = 6 行，5 列
+        self.assertEqual(page.templates_model.columnCount(), 5)
+        self.assertEqual(page.templates_model.rowCount(), 6)
+        self.assertIn("旧特技装备", page.templates_model.item(5, 0).text())
+
+        # 核心模板缺失时同步置顶控制栏与左侧状态灯
+        self.assertIn("缺标定", w.task_nav_items["sniper"].sub_lbl.text())
+        self.assertIn("缺少 5 项必要标定", w.cmd_reason.text())
+
+        # 修改每窗口购买数量并落盘
+        page.target_count.setValue(3)
+        page.target_count.editingFinished.emit()
+        self.app.processEvents()
+        self.assertEqual(self.cfg["tasks"]["sniper"]["target_count"], 3)
+
+        # 保存失败时回滚购买数量
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            page.target_count.setValue(9)
+            page.target_count.editingFinished.emit()
+        self.assertEqual(page.target_count.value(), 3)
+        self.assertIn("保存失败", page.regions_status.text())
+
+        # 演练/实战拨杆与置顶控制栏双向同步
+        self.assertTrue(page.is_dry_run())
+        w.cmd_mode_seg.btn_live.click()
+        self.app.processEvents()
+        self.assertFalse(self.cfg["tasks"]["sniper"]["dry_run"])
+        self.assertFalse(page.is_dry_run())
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            page.set_dry_run(True)
+        self.assertFalse(page.is_dry_run())
+
+        # 行内标定入口传入对应选中目标
+        with patch("mhxy.qtui.calibration_dialog.open_calibration") as open_cal:
+            page._open_calibration_for(("templates", "sniper_product"))
+            open_cal.assert_called_with(page, "sniper", select_target=("templates", "sniper_product"))
+
+        # 添加监控装备（通过 commit_image 原子落盘）
+        crop = np.zeros((16, 16, 3), dtype=np.uint8)
+        with patch("mhxy.qtui.calibration_dialog.capture_item", return_value=([1, 2, 16, 16], crop, None)), \
+             patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("新无级别装备", True)), \
+             patch("mhxy.core.vision.encode_png", return_value=b"png"), \
+             patch("mhxy.core.calibration_assets.commit_image", side_effect=lambda cfg, *_: self._save(cfg)) as commit:
+            page.add_equipment_button.click()
+            commit.assert_called_once()
+        self.app.processEvents()
+        self.assertEqual(page.templates_model.rowCount(), 7)
+        self.assertIn("新无级别装备", page.templates_model.item(6, 0).text())
+
+        # 删除监控装备：移出清单并清理 templates_calib 指针，但保留磁盘图片文件
+        page._delete_watchlist_item(0)
+        self.app.processEvents()
+        self.assertEqual(page.templates_model.rowCount(), 6)
+        self.assertEqual([it["name"] for it in self.cfg["tasks"]["sniper"]["watchlist"]], ["新无级别装备"])
+        self.assertNotIn("旧特技装备", self.cfg["tasks"]["sniper"].get("templates_calib", {}))
+        self.assertTrue(tpl_path.exists())
+
+        # 各窗口实时抢购进度表与徽章联动
+        page._render_progress((("测试甲", 2, 3, "等待旧提示消失"), ("测试乙", 0, 3, "识别中")))
+        self.assertEqual(page.progress_model.rowCount(), 2)
+        self.assertIn("2 件", page.progress_label.text())
+        self.assertEqual(page.progress_badge.property("badgeTone"), "ok")
+        page._render_progress(())
+        self.assertEqual(page.progress_badge.property("badgeTone"), "neutral")
+
+        # 运行期锁定全部按钮与数量输入
+        page._start_pending = True
+        page._set_editable(False)
+        for widget in (page.target_count, page.add_equipment_button, page.calibration_button,
+                       page.refresh_button, *page._row_action_buttons):
+            self.assertFalse(widget.isEnabled())
+        page._start_pending = False
+        page._set_editable(True)
+
+        # 切换暗色主题不报错
+        w.theme_toggle_button.click()
+        self.app.processEvents()
+        self.assertEqual(page.property("role"), "v4page")
+        for _ in range(50):
+            if not page._thumb_pending:
+                break
+            QTest.qWait(10)
 
     def test_set_dry_run_rolls_back_state_on_save_failure(self):
         from mhxy.qtui.role_strip import WindowState

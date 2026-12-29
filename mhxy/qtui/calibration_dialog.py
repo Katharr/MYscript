@@ -513,7 +513,7 @@ class CalibrationDialog(QDialog):
             super().closeEvent(event)
 
 
-def open_calibration(page, task_name=None):
+def open_calibration(page, task_name=None, select_target=None):
     """现有任务页的统一入口；阻止在运行或另一个编辑器打开时标定。"""
     if page._start_pending or page._runtime_running() or getattr(page, "_editor", None) is not None:
         return
@@ -521,11 +521,21 @@ def open_calibration(page, task_name=None):
         return
     existing = getattr(page, "_calibration_dialog", None)
     if existing is not None:
+        if select_target is not None:
+            for row, item in enumerate(existing.rows):
+                if item[:2] == tuple(select_target):
+                    existing.view.selectRow(row)
+                    break
         existing.raise_()
         existing.activateWindow()
         return
     dialog = CalibrationDialog(page, task_name or page.task_name,
                                page.cfg if page._cfg_supplied else None)
+    if select_target is not None:
+        for row, item in enumerate(dialog.rows):
+            if item[:2] == tuple(select_target):
+                dialog.view.selectRow(row)
+                break
     page._calibration_dialog = dialog
 
     def saved(cfg):
