@@ -30,10 +30,22 @@ import threading
 import time
 from typing import NamedTuple
 
-import cv2
-
 from . import window as win_mod
 from .window_probe import list_processes as _proc_table
+
+
+def __getattr__(name):
+    """按需懒加载 cv2，避免首轮只读窗口扫描拖入 OpenCV/NumPy。"""
+    if name == "cv2":
+        import cv2 as mod
+        globals()["cv2"] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _get_cv2():
+    mod = globals().get("cv2")
+    return mod if mod is not None else __getattr__("cv2")
 
 
 _GAME_EXE = "mygame_x64r.exe"        # 真正跑游戏的渲染子进程（见 core/window 模块头）
@@ -537,7 +549,8 @@ def recognize_boxes(image) -> list[TextBox]:
     engine = _get_ocr_engine()
     if engine is None or not image.size:
         return []
-    enlarged = cv2.resize(image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    cv2_mod = _get_cv2()
+    enlarged = cv2_mod.resize(image, None, fx=2, fy=2, interpolation=cv2_mod.INTER_CUBIC)
     try:
         with _ocr_infer_lock:
             result, _ = engine(enlarged, use_cls=False)
@@ -622,9 +635,10 @@ def _fingerprint(roi):
     if roi is None or roi.size == 0:
         return None
     try:
-        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        small = cv2.resize(gray, _FINGERPRINT_SIZE, interpolation=cv2.INTER_AREA)
-        _threshold, binary = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        cv2_mod = _get_cv2()
+        gray = cv2_mod.cvtColor(roi, cv2_mod.COLOR_BGR2GRAY)
+        small = cv2_mod.resize(gray, _FINGERPRINT_SIZE, interpolation=cv2_mod.INTER_AREA)
+        _threshold, binary = cv2_mod.threshold(small, 0, 255, cv2_mod.THRESH_BINARY + cv2_mod.THRESH_OTSU)
         return hashlib.blake2s(binary.tobytes(), digest_size=8).digest()
     except Exception:
         return None
@@ -635,8 +649,9 @@ def _prepare_ocr_roi(roi):
     if roi is None or roi.size == 0:
         return None
     try:
-        enlarged = cv2.resize(roi, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-        return cv2.copyMakeBorder(enlarged, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+        cv2_mod = _get_cv2()
+        enlarged = cv2_mod.resize(roi, None, fx=3, fy=3, interpolation=cv2_mod.INTER_CUBIC)
+        return cv2_mod.copyMakeBorder(enlarged, 12, 12, 12, 12, cv2_mod.BORDER_CONSTANT, value=(255, 255, 255))
     except Exception:
         return None
 

@@ -14,6 +14,7 @@ import ctypes
 import ctypes.wintypes
 import os
 import re
+import time
 from dataclasses import dataclass
 
 
@@ -127,12 +128,21 @@ def proc_image_path(hwnd):
         return ""
 
 
+_PID_PATH_CACHE: dict[int, tuple[float, str]] = {}
+_PID_PATH_TTL_SEC = 2.0
+
+
 def proc_path_by_pid(pid):
     """返回 PID 所属进程的 exe 完整路径；取不到返回空字符串。"""
     try:
         if not pid:
             return ""
-        handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        pid_int = int(pid)
+        now = time.monotonic()
+        cached = _PID_PATH_CACHE.get(pid_int)
+        if cached is not None and now - cached[0] < _PID_PATH_TTL_SEC:
+            return cached[1]
+        handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
         if not handle:
             return ""
         try:
@@ -140,7 +150,12 @@ def proc_path_by_pid(pid):
             size = ctypes.wintypes.DWORD(1024)
             if not _kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
                 return ""
-            return buf.value or ""
+            path = buf.value or ""
+            if path:
+                if len(_PID_PATH_CACHE) > 256:
+                    _PID_PATH_CACHE.clear()
+                _PID_PATH_CACHE[pid_int] = (now, path)
+            return path
         finally:
             _kernel32.CloseHandle(handle)
     except Exception:

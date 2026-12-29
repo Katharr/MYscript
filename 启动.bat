@@ -15,24 +15,12 @@ if exist "%BUNDLED_PY%" (
 )
 
 if not defined APP_PY (
-  py -3.13 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
-  if not errorlevel 1 set "APP_PY=py -3.13"
-)
-if not defined APP_PY (
-  py -3.12 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
-  if not errorlevel 1 set "APP_PY=py -3.12"
-)
-if not defined APP_PY (
-  py -3.11 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
-  if not errorlevel 1 set "APP_PY=py -3.11"
-)
-if not defined APP_PY (
-  py -3.10 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
-  if not errorlevel 1 set "APP_PY=py -3.10"
-)
-if not defined APP_PY (
   python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
   if not errorlevel 1 set "APP_PY=python"
+)
+if not defined APP_PY (
+  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
+  if not errorlevel 1 set "APP_PY=py -3"
 )
 
 if not defined APP_PY (

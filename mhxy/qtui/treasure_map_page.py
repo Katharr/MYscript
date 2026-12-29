@@ -35,6 +35,8 @@ class _ActivityPage(TaskPage):
         self._calibration_text = "正在检查标定…"
         self._calibration_dialog = None
         self._window_snapshot = None
+        self._last_calib_key = None
+        self._last_show_key = None
         self.log_consumption_paused = False
         super().__init__(*args, **kwargs)
         self.start_requested.connect(lambda: self._set_editable(False))
@@ -84,7 +86,7 @@ class _ActivityPage(TaskPage):
         self.calibration_button.clicked.connect(self._open_calibration)
         tools.addWidget(self.calibration_button)
         self.refresh_button = QPushButton("刷新配置", card)
-        self.refresh_button.clicked.connect(self.refresh_config)
+        self.refresh_button.clicked.connect(lambda: (setattr(self, "_last_calib_key", None), setattr(self, "_last_show_key", None), self.refresh_config()))
         tools.addWidget(self.refresh_button)
         card_layout.addLayout(tools)
         self.calibration_status = QLabel("正在检查标定…", card)
@@ -149,7 +151,29 @@ class _ActivityPage(TaskPage):
     def _required_assets(self, tc):
         return {"activity_list"}, set(self.REQUIRED_TEMPLATES)
 
-    def _request_calibration(self):
+    def _calib_cache_key(self):
+        cfg = self.cfg if isinstance(self.cfg, dict) else {}
+        win = self._window_snapshot
+        win_key = (tuple(win[0]), win[1]) if win is not None else None
+        tasks_cfg = cfg.get("tasks") if isinstance(cfg.get("tasks"), dict) else {}
+        return (
+            self.TASK_NAME,
+            cfg_mod._clone_json(tasks_cfg.get(self.TASK_NAME)),
+            cfg_mod._clone_json(tasks_cfg.get("common")),
+            cfg_mod._clone_json(cfg.get("calib_profiles")),
+            cfg_mod._clone_json(cfg.get("targets")),
+            cfg.get("window_title"),
+            cfg.get("window_process"),
+            win_key,
+        )
+
+    def _request_calibration(self, force=False):
+        calib_key_fn = getattr(self, "_calib_cache_key", None)
+        if not force and calib_key_fn is not None:
+            calib_key = calib_key_fn()
+            if calib_key == getattr(self, "_last_calib_key", None):
+                return
+            self._last_calib_key = calib_key
         self._calibration_generation += 1
         generation = self._calibration_generation
         cfg, signal, task_cls = copy.deepcopy(self.cfg), self.calibration_ready, self.TASK_CLASS
@@ -252,7 +276,10 @@ class _ActivityPage(TaskPage):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh_config()
+        key = self._calib_cache_key()
+        if key != self._last_show_key:
+            self._last_show_key = key
+            self.refresh_config()
 
 
 class TreasureMapPage(_ActivityPage):

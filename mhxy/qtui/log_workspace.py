@@ -19,6 +19,7 @@ class LogWorkspace(QWidget):
         self._script_minimum = T.SCRIPT_COMFORT_WIDTH
         self._syncing = False
         self._mode_initialized = False
+        self._last_layout_key = None
         self._alert_count = 0
         self._default_width = (T.WINDOW_SIZE[0] - T.FLEET_WIDTH - T.TASK_RAIL_WIDTH) // 3
         self.toolbar = self.toggle_button = None
@@ -78,6 +79,13 @@ class LogWorkspace(QWidget):
     def _relayout(self):
         if self._syncing:
             return
+        layout_key = (
+            self.width(), self.height(), self._script_minimum,
+            self.expanded, self.overlay_open, self.preferred_width,
+            self.overlay_mode,
+        )
+        if self._mode_initialized and layout_key == self._last_layout_key:
+            return
         self._syncing = True
         try:
             minimum = max(T.LOG_MIN_WIDTH, self.log_panel.fontMetrics().horizontalAdvance('全部来源  跟随最新') + 2*T.LOG_PADDING + 64)
@@ -117,6 +125,11 @@ class LogWorkspace(QWidget):
             self.log_panel.layout().setContentsMargins(T.LOG_PADDING, top + (T.LOG_PADDING if overlay else 0), T.LOG_PADDING, T.SPACE_SM)
             self._position_toolbar()
             self._show_alerts(self._alert_count)
+            self._last_layout_key = (
+                self.width(), self.height(), self._script_minimum,
+                self.expanded, self.overlay_open, self.preferred_width,
+                self.overlay_mode,
+            )
         finally:
             self._syncing = False
 

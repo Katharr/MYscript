@@ -611,15 +611,84 @@ DEFAULT_CONFIG = {
 }
 
 
+def _clone_json(obj):
+    """快速克隆 JSON 结构（dict/list/tuple/标量），避免 copy.deepcopy 的重度开销。"""
+    t = type(obj)
+    if t is str or t is int or t is float or t is bool or obj is None:
+        return obj
+    if t is dict:
+        return {k: _clone_json(v) for k, v in obj.items()}
+    if t is list:
+        return [_clone_json(v) for v in obj]
+    if t is tuple:
+        return tuple(_clone_json(v) for v in obj)
+    return copy.deepcopy(obj)
+
+
 def _deep_merge(base, new):
-    """把 new 合并进 base 的深拷贝并返回；用于补全旧配置缺失字段。"""
-    out = copy.deepcopy(base)
-    for k, v in (new or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
+    """单遍合并 base 与 new 并返回完全隔离的新 dict；用于补全旧配置缺失字段。"""
+    new = new or {}
+    out = {}
+    for k, v in base.items():
+        if k in new:
+            nv = new[k]
+            if isinstance(v, dict) and isinstance(nv, dict):
+                out[k] = _deep_merge(v, nv)
+            else:
+                out[k] = _clone_json(nv)
         else:
-            out[k] = copy.deepcopy(v)
+            out[k] = _clone_json(v)
+    for k, nv in new.items():
+        if k not in out:
+            out[k] = _clone_json(nv)
     return out
+
+
+# 零重库依赖的轻量只读任务元数据，供 UI 启动与状态栏避免加载 tasks/cv2/numpy。
+DAILY_CHAINABLE = ("treasure_map", "escort", "secret_realm", "dungeon")
+DEFAULT_DUNGEON_NAMES = ("taohaiqu",)
+DEFAULT_TEAM_TASKS = frozenset({"dungeon", "taohaiqu", "teaming"})
+
+
+def normalize_daily_steps(stored):
+    """保留已存顺序与开关，过滤非法/重复项，缺项按 DAILY_CHAINABLE 补到末尾。"""
+    steps, seen = [], set()
+    for step in stored or []:
+        if isinstance(step, dict) and step.get("task") in DAILY_CHAINABLE and step["task"] not in seen:
+            steps.append({"task": step["task"], "enabled": bool(step.get("enabled", True))})
+            seen.add(step["task"])
+    steps.extend({"task": name, "enabled": True} for name in DAILY_CHAINABLE if name not in seen)
+    return steps
+
+
+def selected_dungeon_name(cfg):
+    """读取副本中枢选中的副本名；不主动导入 mhxy.tasks，已加载时复用注册表。"""
+    base_mod = sys.modules.get("mhxy.tasks.base")
+    names = ()
+    if base_mod is not None:
+        dungeon_tasks = getattr(base_mod, "dungeon_tasks", None)
+        if callable(dungeon_tasks):
+            loaded = [c.name for c in dungeon_tasks()]
+            if loaded:
+                names = tuple(loaded)
+    if not names:
+        names = DEFAULT_DUNGEON_NAMES
+    tasks_cfg = cfg.get("tasks") if isinstance(cfg, dict) else None
+    dungeon_cfg = tasks_cfg.get("dungeon") if isinstance(tasks_cfg, dict) else None
+    sel = dungeon_cfg.get("selected") if isinstance(dungeon_cfg, dict) else None
+    if sel is None:
+        sel = DEFAULT_CONFIG["tasks"].get("dungeon", {}).get("selected")
+    return sel if sel in names else names[0]
+
+
+def task_dry_run(cfg, task_name):
+    """零深拷贝只读查询任务是否处于演练模式。"""
+    tasks_cfg = cfg.get("tasks") if isinstance(cfg, dict) else None
+    tc = tasks_cfg.get(task_name) if isinstance(tasks_cfg, dict) else None
+    if isinstance(tc, dict) and "dry_run" in tc:
+        return bool(tc["dry_run"])
+    default_tc = DEFAULT_CONFIG["tasks"].get(task_name, {})
+    return bool(default_tc.get("dry_run", True))
 
 
 # ---------------------------------------------------------------------------
@@ -754,15 +823,26 @@ def _normalize_sniper(cfg):
     return cfg
 
 
+_CONFIG_CACHE = (None, None)
+
+
 def load_config():
-    if not CONFIG_PATH.exists():
-        return copy.deepcopy(DEFAULT_CONFIG)
+    global _CONFIG_CACHE
+    try:
+        st = CONFIG_PATH.stat()
+    except OSError:
+        return _clone_json(DEFAULT_CONFIG)
+    cache_key = (str(CONFIG_PATH), st.st_mtime_ns, st.st_size)
+    if _CONFIG_CACHE[0] == cache_key and _CONFIG_CACHE[1] is not None:
+        return _clone_json(_CONFIG_CACHE[1])
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             user_cfg = json.load(f)
     except (json.JSONDecodeError, OSError):
-        return copy.deepcopy(DEFAULT_CONFIG)
-    return _normalize_sniper(_deep_merge(DEFAULT_CONFIG, user_cfg))
+        return _clone_json(DEFAULT_CONFIG)
+    merged = _normalize_sniper(_deep_merge(DEFAULT_CONFIG, user_cfg))
+    _CONFIG_CACHE = (cache_key, merged)
+    return _clone_json(merged)
 
 
 def save_config(cfg, force=False, *, allow_shrink=False):
@@ -772,6 +852,7 @@ def save_config(cfg, force=False, *, allow_shrink=False):
     也正是「标定被抹掉却无处可恢复」的成因。确实要重置配置（会触发护栏）时传 force=True；
     配置包整组覆盖导入可传 allow_shrink=True，仅放行标定数量缩水检查，保留测试禁写与完整性检查。
     """
+    global _CONFIG_CACHE
     _check_write(cfg, force, allow_shrink=allow_shrink)
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     snapshot_config()
@@ -785,6 +866,7 @@ def save_config(cfg, force=False, *, allow_shrink=False):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
     os.replace(tmp, CONFIG_PATH)
+    _CONFIG_CACHE = (None, None)
 
 
 def task_config(cfg, task_name):

@@ -114,6 +114,8 @@ class DungeonPage(TaskPage):
         self._window_snapshot = ([], "")
         self._calibration_dialog = None
         self._summary = ""
+        self._last_readiness_key = None
+        self._last_show_key = None
         super().__init__(*args, **kwargs)
         self.start_requested.connect(lambda: self._set_editable(False))
 
@@ -142,7 +144,7 @@ class DungeonPage(TaskPage):
 
         tools = FlowLayout()
         self.refresh_button = QPushButton("刷新配置", self)
-        self.refresh_button.clicked.connect(self.refresh_config)
+        self.refresh_button.clicked.connect(lambda: (setattr(self, "_last_readiness_key", None), setattr(self, "_last_show_key", None), self.refresh_config()))
         tools.addWidget(self.refresh_button)
         self.calibration_button = QPushButton("标定清单 / 状态", self)
         self.calibration_button.clicked.connect(self._open_calibration)
@@ -315,9 +317,27 @@ class DungeonPage(TaskPage):
         except Exception:
             return False
 
-    def _render_readiness(self):
+    def _readiness_cache_key(self):
+        cfg = self.cfg if isinstance(self.cfg, dict) else {}
+        tasks_cfg = cfg.get("tasks") if isinstance(cfg.get("tasks"), dict) else {}
+        return (
+            self._selected,
+            getattr(self, "_selected_count", 0),
+            getattr(self, "_captain_label", "—"),
+            cfg_mod._clone_json(tasks_cfg.get(self._selected)) if self._selected else None,
+            cfg_mod._clone_json(tasks_cfg.get("teaming")),
+            cfg_mod._clone_json(tasks_cfg.get("common")),
+            cfg_mod._clone_json(cfg.get("calib_profiles")),
+            cfg_mod._clone_json(cfg.get("targets")),
+        )
+
+    def _render_readiness(self, force=False):
         if not hasattr(self, "readiness"):
             return
+        readiness_key = self._readiness_cache_key()
+        if not force and readiness_key == self._last_readiness_key:
+            return
+        self._last_readiness_key = readiness_key
         n = getattr(self, "_selected_count", 0)
         if not self._selected:
             text = "未收录副本：请先注册一个 is_dungeon=True 的副本任务。"
@@ -390,5 +410,10 @@ class DungeonPage(TaskPage):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh_config()
+        win = self._window_snapshot
+        win_key = (tuple(win[0]), win[1]) if win is not None else None
+        key = (self._readiness_cache_key(), win_key)
+        if key != self._last_show_key:
+            self._last_show_key = key
+            self.refresh_config()
 

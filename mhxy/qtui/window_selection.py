@@ -1,5 +1,7 @@
 """主窗口唯一的选窗状态；枚举顺序只用于兼容旧配置，运行目标固定为句柄。"""
 
+import sys
+
 from ..core import config as cfg_mod
 
 
@@ -43,15 +45,27 @@ class WindowSelection:
         )
         # 旧任务仍消费各自的 captain_index；统一从全局队长派生，缺席用 -1 明确拒绝。
         captain_index = handles.index(self.captain) if self.captain in handles else -1
-        from ..tasks import all_tasks
-        tasks = all_tasks()
-        team_names = {t.name for t in tasks if t.name == "dungeon" or getattr(t, "is_dungeon", False)} | {"teaming"}
-        namespaces = {t.name for t in tasks} | {"teaming"}
+        tasks_cfg = cfg.setdefault("tasks", {})
+        base_mod = sys.modules.get("mhxy.tasks.base")
+        loaded_tasks = base_mod.all_tasks() if (base_mod is not None and hasattr(base_mod, "all_tasks")) else ()
+        if loaded_tasks:
+            team_names = {t.name for t in loaded_tasks if t.name == "dungeon" or getattr(t, "is_dungeon", False)} | {"teaming"}
+            namespaces = {t.name for t in loaded_tasks} | {"teaming"}
+        else:
+            team_names = cfg_mod.DEFAULT_TEAM_TASKS
+            namespaces = set(cfg_mod.DEFAULT_CONFIG["tasks"].keys()) | set(tasks_cfg.keys()) | {"teaming"}
         for name in namespaces:
-            tc = cfg_mod.task_config(cfg, name)
-            if name in team_names or "captain_index" in tc:
-                tc["captain_index"] = captain_index
-                cfg_mod.set_task_config(cfg, name, tc)
+            existing = tasks_cfg.get(name)
+            default_tc = cfg_mod.DEFAULT_CONFIG["tasks"].get(name, {})
+            if (name in team_names
+                    or (isinstance(existing, dict) and "captain_index" in existing)
+                    or "captain_index" in default_tc):
+                if isinstance(existing, dict):
+                    existing["captain_index"] = captain_index
+                else:
+                    tc = cfg_mod.task_config(cfg, name)
+                    tc["captain_index"] = captain_index
+                    tasks_cfg[name] = tc
         return handles
 
     def snapshot(self, cfg):

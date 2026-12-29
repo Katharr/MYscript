@@ -106,6 +106,8 @@ PALETTES = {
 
 _CURRENT_APPEARANCE = "light"
 globals().update(PALETTES["light"])
+_QSS_CACHE: dict[tuple[str, int], str] = {}
+_PALETTE_CACHE: dict[str, QPalette] = {}
 
 
 class _ThemeEvents(QObject):
@@ -158,47 +160,7 @@ def log_color(level):
 
 
 class _ReadableStyle(QProxyStyle):
-    """统一勾选框、箭头与滚动条绘制，命中测试沿用原生几何。"""
-
-    def pixelMetric(self, metric, option=None, widget=None):
-        if metric == QStyle.PixelMetric.PM_ScrollBarExtent:
-            return 24
-        if metric == QStyle.PixelMetric.PM_ScrollBarSliderMin:
-            return 40
-        if metric in (QStyle.PixelMetric.PM_IndicatorWidth, QStyle.PixelMetric.PM_IndicatorHeight):
-            return 20
-        if metric == QStyle.PixelMetric.PM_CheckBoxLabelSpacing:
-            return 10
-        if metric in (QStyle.PixelMetric.PM_LayoutHorizontalSpacing,
-                      QStyle.PixelMetric.PM_LayoutVerticalSpacing):
-            return 12
-        return super().pixelMetric(metric, option, widget)
-
-    def drawComplexControl(self, control, option, painter, widget=None):
-        if control != QStyle.ComplexControl.CC_ScrollBar:
-            return super().drawComplexControl(control, option, painter, widget)
-        vertical = option.orientation == Qt.Orientation.Vertical
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(option.rect, QColor(BG))
-        for part, arrow in (
-            (QStyle.SubControl.SC_ScrollBarSubLine, QStyle.PrimitiveElement.PE_IndicatorArrowUp if vertical else QStyle.PrimitiveElement.PE_IndicatorArrowLeft),
-            (QStyle.SubControl.SC_ScrollBarAddLine, QStyle.PrimitiveElement.PE_IndicatorArrowDown if vertical else QStyle.PrimitiveElement.PE_IndicatorArrowRight),
-        ):
-            rect = self.subControlRect(control, option, part, widget)
-            active = bool(option.activeSubControls & part)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(BUTTON_HOVER if active else SIDEBAR))
-            painter.drawRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), 4, 4)
-            arrow_option = QStyleOption(option)
-            arrow_option.rect = rect
-            self.drawPrimitive(arrow, arrow_option, painter, widget)
-        slider = self.subControlRect(control, option, QStyle.SubControl.SC_ScrollBarSlider, widget)
-        slider = QRectF(slider).adjusted(4, 1, -4, -1) if vertical else QRectF(slider).adjusted(1, 4, -1, -4)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(TEXT_DIM if option.activeSubControls & QStyle.SubControl.SC_ScrollBarSlider else BORDER))
-        painter.drawRoundedRect(slider, 5, 5)
-        painter.restore()
+    """统一勾选框与箭头绘制；滚动条几何改由纯 C++ QSS 控制，避免 Python 虚函数回调风暴。"""
 
     def drawPrimitive(self, element, option, painter, widget=None):
         directions = {
@@ -280,6 +242,14 @@ def _style_sheet(font_height):
     QFrame#taskRail {{ background: {p['BG_SUB']}; border-right: 1px solid {p['DIVIDER']}; }}
     QFrame#navSep {{ background: {p['DIVIDER']}; border: none; }}
     QFrame#cmdBar {{ background: {p['BG_CARD']}; border-bottom: 1px solid {p['DIVIDER']}; }}
+    QLabel#logoBox {{ background: {p['ACCENT']}; color: {p['ON_ACCENT']}; border-radius: 7px; font-size: 13px; font-weight: 800; }}
+    QLabel#brandLbl {{ color: {p['TEXT']}; font-size: 14.5px; font-weight: 700; }}
+    QLabel#selectionCount {{ color: {p['TEXT_DIM']}; font-size: 12px; font-weight: 700; }}
+    QLabel#sysHdr {{ color: {p['TEXT_SUBTLE']}; font-size: 11.5px; font-weight: 700; padding: 2px 4px; }}
+    QLabel#taskRailHdr {{ color: {p['TEXT_SUBTLE']}; font-size: 11.5px; font-weight: 700; padding: 0 4px 4px; }}
+    QLabel#cmdTitle {{ color: {p['TEXT']}; font-size: 15px; font-weight: 700; }}
+    QLabel#cmdReason {{ color: {p['TEXT_DIM']}; font-size: 12px; }}
+    QLabel#cmdDailyNote {{ background: {p['BG_CARD']}; color: {p['TEXT_DIM']}; border: 1px solid {p['BORDER']}; border-radius: 6px; padding: 4px 9px; font-size: 12px; font-weight: 600; }}
     QScrollArea#cleanScroll, QWidget#cleanHost {{ background: transparent; border: none; }}
 
     /* UI 4.0 卡片与原子控件（精确对象名，避免污染子控件边框） */
@@ -414,38 +384,73 @@ def _style_sheet(font_height):
     QStatusBar {{ background: {SIDEBAR}; color: {TEXT_DIM}; border-top: 1px solid {DIVIDER}; }}
     QStatusBar::item {{ border: none; }}
     QToolTip {{ color: {TEXT}; background: {SURFACE}; border: 1px solid {BORDER}; padding: 6px; }}
+    QScrollBar:vertical {{ background: {BG}; width: 24px; margin: 24px 0 24px 0; border: none; }}
+    QScrollBar::handle:vertical {{ background: {BORDER}; border-radius: 5px; margin: 1px 4px; min-height: 40px; }}
+    QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed {{ background: {TEXT_DIM}; }}
+    QScrollBar::sub-line:vertical {{ background: {SIDEBAR}; height: 24px; width: 24px; subcontrol-position: top; subcontrol-origin: margin; border-radius: 4px; }}
+    QScrollBar::add-line:vertical {{ background: {SIDEBAR}; height: 24px; width: 24px; subcontrol-position: bottom; subcontrol-origin: margin; border-radius: 4px; }}
+    QScrollBar::sub-line:vertical:hover, QScrollBar::add-line:vertical:hover {{ background: {BUTTON_HOVER}; }}
+    QScrollBar:horizontal {{ background: {BG}; height: 24px; margin: 0 24px 0 24px; border: none; }}
+    QScrollBar::handle:horizontal {{ background: {BORDER}; border-radius: 5px; margin: 4px 1px; min-width: 40px; }}
+    QScrollBar::handle:horizontal:hover, QScrollBar::handle:horizontal:pressed {{ background: {TEXT_DIM}; }}
+    QScrollBar::sub-line:horizontal {{ background: {SIDEBAR}; width: 24px; height: 24px; subcontrol-position: left; subcontrol-origin: margin; border-radius: 4px; }}
+    QScrollBar::add-line:horizontal {{ background: {SIDEBAR}; width: 24px; height: 24px; subcontrol-position: right; subcontrol-origin: margin; border-radius: 4px; }}
+    QScrollBar::sub-line:horizontal:hover, QScrollBar::add-line:horizontal:hover {{ background: {BUTTON_HOVER}; }}
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical, QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
     """
 
 
 def apply_theme(app: QApplication, appearance="light") -> None:
     global _CURRENT_APPEARANCE
     appearance = "light" if appearance == "light" else "dark"
+    if (getattr(app, "_mhxy_theme_applied", None) == appearance
+            and app.property("appearance") == appearance
+            and app.styleSheet()):
+        return
     _CURRENT_APPEARANCE = appearance
     globals().update(PALETTES[appearance])
     if not hasattr(app, "_mhxy_readable_style"):
         app._mhxy_readable_style = _ReadableStyle(QStyleFactory.create("Fusion"))
         app.setStyle(app._mhxy_readable_style)
-    font = QFont(FONT_FAMILY)
-    font.setPixelSize(FONT_SIZE)
-    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-    app.setFont(font)
-    palette = QPalette()
-    roles = {
-        "Window": SURFACE, "Base": INPUT, "AlternateBase": BG,
-        "Text": TEXT, "WindowText": TEXT, "ButtonText": TEXT, "Button": SURFACE,
-        "Mid": BORDER, "Dark": BORDER, "Highlight": ACCENT, "HighlightedText": ON_ACCENT,
-        "ToolTipBase": SURFACE, "ToolTipText": TEXT, "PlaceholderText": TEXT_DIM,
-    }
-    for role, color in roles.items():
-        palette.setColor(getattr(QPalette.ColorRole, role), QColor(color))
-    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(DISABLED))
-    for role in (QPalette.ColorRole.Base, QPalette.ColorRole.Button):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(DISABLED_BG))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight, QColor(DISABLED))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, QColor(DISABLED_BG))
-    app.setPalette(palette)
-    app.setStyleSheet(_style_sheet(QFontMetrics(app.font()).height()))
-    app.setProperty("appearance", appearance)
-    events().changed.emit()
+    if not hasattr(app, "_mhxy_font_applied"):
+        font = QFont(FONT_FAMILY)
+        font.setPixelSize(FONT_SIZE)
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+        font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        app.setFont(font)
+        app._mhxy_font_applied = QFontMetrics(font).height()
+    palette = _PALETTE_CACHE.get(appearance)
+    if palette is None:
+        palette = QPalette()
+        roles = {
+            "Window": SURFACE, "Base": INPUT, "AlternateBase": BG,
+            "Text": TEXT, "WindowText": TEXT, "ButtonText": TEXT, "Button": SURFACE,
+            "Mid": BORDER, "Dark": BORDER, "Highlight": ACCENT, "HighlightedText": ON_ACCENT,
+            "ToolTipBase": SURFACE, "ToolTipText": TEXT, "PlaceholderText": TEXT_DIM,
+        }
+        for role, color in roles.items():
+            palette.setColor(getattr(QPalette.ColorRole, role), QColor(color))
+        for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(DISABLED))
+        for role in (QPalette.ColorRole.Base, QPalette.ColorRole.Button):
+            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(DISABLED_BG))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight, QColor(DISABLED))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, QColor(DISABLED_BG))
+        _PALETTE_CACHE[appearance] = palette
+    qss_key = (appearance, app._mhxy_font_applied)
+    qss = _QSS_CACHE.get(qss_key)
+    if qss is None:
+        qss = _style_sheet(app._mhxy_font_applied)
+        _QSS_CACHE[qss_key] = qss
+    frozen = [w for w in app.topLevelWidgets() if w.isVisible() and w.updatesEnabled()]
+    for w in frozen:
+        w.setUpdatesEnabled(False)
+    try:
+        app.setPalette(palette)
+        app.setStyleSheet(qss)
+        app.setProperty("appearance", appearance)
+        app._mhxy_theme_applied = appearance
+        events().changed.emit()
+    finally:
+        for w in frozen:
+            w.setUpdatesEnabled(True)

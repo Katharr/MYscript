@@ -160,6 +160,8 @@ class DailyPage(TaskPage):
     def __init__(self, *args, **kwargs):
         self._summary_generation = 0
         self._summary_rows = {}
+        self._last_summary_key = None
+        self._last_show_key = None
         self.log_consumption_paused = False
         super().__init__(*args, **kwargs)
         self.start_requested.connect(lambda: self._set_editable(False))
@@ -175,7 +177,7 @@ class DailyPage(TaskPage):
         self.time_limit.editingFinished.connect(self._save_edits)
         self.refresh_button = QPushButton("刷新配置", self)
         self.refresh_button.setToolTip("重新读取配置并在后台检查本次执行条件")
-        self.refresh_button.clicked.connect(self.refresh_config)
+        self.refresh_button.clicked.connect(lambda: (setattr(self, "_last_summary_key", None), setattr(self, "_last_show_key", None), self.refresh_config()))
         T.set_role(self.refresh_button, "link")
         self.layout().itemAt(0).layout().insertWidget(1, self.refresh_button)
         self.content_layout.setSpacing(T.SPACE_SM)
@@ -303,7 +305,22 @@ class DailyPage(TaskPage):
             item.setToolTip("\n".join([str(row.get("title", step["task"])), *row.get("problems", [])]))
         self.steps_list.blockSignals(False)
 
-    def _request_summary(self):
+    def _summary_cache_key(self):
+        cfg = self.cfg if isinstance(self.cfg, dict) else {}
+        return (
+            tuple((s["task"], s["enabled"]) for s in self._steps()),
+            cfg_mod._clone_json(cfg.get("tasks")),
+            cfg_mod._clone_json(cfg.get("calib_profiles")),
+            cfg_mod._clone_json(cfg.get("targets")),
+            cfg.get("window_title"),
+            cfg.get("window_process"),
+        )
+
+    def _request_summary(self, force=False):
+        summary_key = self._summary_cache_key()
+        if not force and summary_key == self._last_summary_key:
+            return
+        self._last_summary_key = summary_key
         self._summary_generation += 1
         generation = self._summary_generation
         self._summary_rows = {}
@@ -456,4 +473,7 @@ class DailyPage(TaskPage):
     def showEvent(self, event):
         super().showEvent(event)
         if not self._start_pending and not self._runtime_running():
-            self.refresh_config()
+            key = self._summary_cache_key()
+            if key != self._last_show_key:
+                self._last_show_key = key
+                self.refresh_config()

@@ -1,6 +1,6 @@
 """可换行工具栏、表单规范与有界的列表尺寸；只负责展示。"""
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
@@ -262,7 +262,9 @@ class _HorizontalStepper:
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if hasattr(self, "decrease_button"):
+        if (hasattr(self, "decrease_button")
+                and event.type() in (QEvent.Type.EnabledChange, QEvent.Type.ReadOnlyChange,
+                                     QEvent.Type.StyleChange, QEvent.Type.FontChange)):
             self._layout_stepper()
             self._update_step_buttons()
 
@@ -434,6 +436,7 @@ class ModeSegment(QFrame):
         self.compact = compact
         self._is_dry = True
         self._pal = T.current_palette()
+        self._state_key = None
         self.setObjectName("modeSeg")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(3, 3, 3, 3)
@@ -456,10 +459,16 @@ class ModeSegment(QFrame):
             self.mode_changed.emit(dry)
 
     def update_state(self, is_dry: bool, pal: dict | None = None, enabled: bool = True):
-        self._is_dry = bool(is_dry)
-        self._pal = pal if pal is not None else T.current_palette()
+        is_dry = bool(is_dry)
+        enabled = bool(enabled)
+        p = pal if pal is not None else T.current_palette()
+        state_key = (is_dry, enabled, p["BG_SUB"], p["BORDER"], p["WARN_SOLID"], p["OK_SOLID"], p["TEXT_DIM"])
+        if state_key == self._state_key:
+            return
+        self._state_key = state_key
+        self._is_dry = is_dry
+        self._pal = p
         self.setEnabled(enabled)
-        p = self._pal
         self.setStyleSheet(
             f"QFrame#modeSeg {{ background:{p['BG_SUB']}; border:1px solid {p['BORDER']}; border-radius:8px; }}"
         )
@@ -587,6 +596,10 @@ class TaskNavItem(QFrame):
         self.title = title
         self.default_sub = subtitle
         self._active = False
+        self._active_prop = None
+        self._view_state = None
+        self._icon_theme = None
+        self._sub_state = None
         self.setObjectName("taskNavItem")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -625,6 +638,8 @@ class TaskNavItem(QFrame):
 
     def setChecked(self, active: bool) -> None:
         self._active = bool(active)
+        self._active_prop = self._active
+        self._view_state = None
         self.setProperty("active", "true" if self._active else "false")
         self.style().unpolish(self)
         self.style().polish(self)
@@ -650,36 +665,55 @@ class TaskNavItem(QFrame):
                     locked: bool, pal: dict | None = None, theme: str | None = None):
         p = pal if pal is not None else T.current_palette()
         th = theme if theme in T.TASK_ICON_TONES else T.current_appearance()
-        self._active = bool(active)
-        self.setEnabled(not locked or self._active)
-        self.setProperty("active", "true" if self._active else "false")
-        self.style().unpolish(self)
-        self.style().polish(self)
-        self.indicator.setStyleSheet(
-            f"background:{p['ACCENT'] if self._active else 'transparent'}; border-radius:2px; border:none;"
-        )
-        ink, fill = T.TASK_ICON_TONES[th].get(self.key, (p["ACCENT"], p["ACCENT_SOFT"]))
-        self.icon_box.setPixmap(svg_pixmap(self.key, ink, 15))
-        self.icon_box.setStyleSheet(f"background:{fill}; border-radius:7px; border:none;")
-        self.title_lbl.setText(self.title)
-        self.title_lbl.setStyleSheet(
-            f"color:{p['ACCENT'] if self._active else p['TEXT']}; font-size:13px; "
-            f"font-weight:{'700' if self._active else '600'}; border:none; background:transparent;"
-        )
-        sub_color = (
-            p["OK_FG"] if dot_tone == "live"
-            else p["WARN_FG"] if dot_tone == "warn"
-            else p["ERR_FG"] if dot_tone == "err"
-            else p["TEXT_DIM"]
-        )
-        self.sub_lbl.setText(sub_text)
-        self.sub_lbl.setStyleSheet(
-            f"color:{sub_color}; font-size:12px; font-weight:500; border:none; background:transparent;"
-        )
-        dot_hex = {
-            "ok": p["OK_DOT"], "live": p["OK_DOT"],
-            "warn": p["WARN_DOT"], "err": p["ERR_DOT"],
-        }.get(dot_tone, p["TEXT_SUBTLE"])
-        self.dot.set_color(dot_hex)
-        self.setAccessibleName(f"{self.title}，{sub_text}")
-        self.setToolTip(f"{self.title} · {sub_text}")
+        active = bool(active)
+        locked = bool(locked)
+        state = (active, sub_text, dot_tone, locked, th)
+        if state == self._view_state:
+            return
+        prev = self._view_state
+        self._view_state = state
+        self._active = active
+        enabled = not locked or active
+        if self.isEnabled() != enabled:
+            self.setEnabled(enabled)
+        active_changed = self._active_prop != active
+        theme_changed = self._icon_theme != th
+        if active_changed:
+            self._active_prop = active
+            self.setProperty("active", "true" if active else "false")
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
+        if active_changed or theme_changed:
+            self.indicator.setStyleSheet(
+                f"background:{p['ACCENT'] if active else 'transparent'}; border-radius:2px; border:none;"
+            )
+            self.title_lbl.setStyleSheet(
+                f"color:{p['ACCENT'] if active else p['TEXT']}; font-size:13px; "
+                f"font-weight:{'700' if active else '600'}; border:none; background:transparent;"
+            )
+        if theme_changed:
+            self._icon_theme = th
+            ink, fill = T.TASK_ICON_TONES[th].get(self.key, (p["ACCENT"], p["ACCENT_SOFT"]))
+            self.icon_box.setPixmap(svg_pixmap(self.key, ink, 15))
+            self.icon_box.setStyleSheet(f"background:{fill}; border-radius:7px; border:none;")
+        sub_state = (sub_text, dot_tone, th)
+        if prev is None or sub_state != self._sub_state:
+            self._sub_state = sub_state
+            sub_color = (
+                p["OK_FG"] if dot_tone == "live"
+                else p["WARN_FG"] if dot_tone == "warn"
+                else p["ERR_FG"] if dot_tone == "err"
+                else p["TEXT_DIM"]
+            )
+            self.sub_lbl.setText(sub_text)
+            self.sub_lbl.setStyleSheet(
+                f"color:{sub_color}; font-size:12px; font-weight:500; border:none; background:transparent;"
+            )
+            dot_hex = {
+                "ok": p["OK_DOT"], "live": p["OK_DOT"],
+                "warn": p["WARN_DOT"], "err": p["ERR_DOT"],
+            }.get(dot_tone, p["TEXT_SUBTLE"])
+            self.dot.set_color(dot_hex)
+            self.setAccessibleName(f"{self.title}，{sub_text}")
+            self.setToolTip(f"{self.title} · {sub_text}")

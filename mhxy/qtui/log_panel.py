@@ -229,6 +229,8 @@ class LogPanel(QWidget):
         self.new_button.setVisible(self.sidebar and bool(self._new_count) and not self._collapsed)
 
     def _theme_changed(self):
+        if not self.entries:
+            return
         if self._collapsed:
             self._dirty = True
         else:

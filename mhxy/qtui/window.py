@@ -176,6 +176,9 @@ class MainWindow(QMainWindow):
         self._rescan_after_action = False
         self._hotkey_down = False
         self._last_cmd_state = None
+        self._last_nav_icon_state = None
+        self._last_selection_sync = None
+        self._last_pump_sig = None
         self.runner = None
         self._runtime = None
         self.float_log = None
@@ -210,9 +213,11 @@ class MainWindow(QMainWindow):
         bl.setContentsMargins(12, 0, 10, 0)
         bl.setSpacing(7)
         self.logo_box = QLabel("梦", brand_bar)
+        self.logo_box.setObjectName("logoBox")
         self.logo_box.setFixedSize(26, 26)
         self.logo_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.brand_lbl = QLabel("梦幻小助手", brand_bar)
+        self.brand_lbl.setObjectName("brandLbl")
         self.brand_lbl.setProperty("role", "brand")
         self.float_button = QPushButton("悬浮条", brand_bar)
         T.set_role(self.float_button, "ghost")
@@ -232,6 +237,7 @@ class MainWindow(QMainWindow):
         selection_actions = QHBoxLayout()
         selection_actions.setSpacing(2)
         self.selection_count = QLabel("已选 0 / 0", fleet_body)
+        self.selection_count.setObjectName("selectionCount")
         selection_actions.addWidget(self.selection_count, 1)
         self.select_all_button = QPushButton("全选", fleet_body)
         self.clear_selection_button = QPushButton("清空", fleet_body)
@@ -260,6 +266,7 @@ class MainWindow(QMainWindow):
         sb_lay.setContentsMargins(10, 8, 10, 8)
         sb_lay.setSpacing(3)
         self.sys_hdr = QLabel("配置与基础设施", sys_box)
+        self.sys_hdr.setObjectName("sysHdr")
         sb_lay.addWidget(self.sys_hdr)
         self._sys_group = QButtonGroup(self)
         self._sys_group.setExclusive(True)
@@ -290,6 +297,7 @@ class MainWindow(QMainWindow):
         tr_lay.setContentsMargins(8, 10, 8, 10)
         tr_lay.setSpacing(4)
         self.task_rail_hdr = QLabel("作战任务与工具", self.task_rail)
+        self.task_rail_hdr.setObjectName("taskRailHdr")
         tr_lay.addWidget(self.task_rail_hdr)
 
         task_scroll = QScrollArea(self.task_rail)
@@ -345,6 +353,7 @@ class MainWindow(QMainWindow):
         title_top.setContentsMargins(0, 0, 0, 0)
         title_top.setSpacing(8)
         self.cmd_title = QLabel("", self.cmd_bar)
+        self.cmd_title.setObjectName("cmdTitle")
         self.cmd_title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.cmd_badge_host = QHBoxLayout()
         self.cmd_badge_host.setContentsMargins(0, 0, 0, 0)
@@ -353,6 +362,7 @@ class MainWindow(QMainWindow):
         title_top.addLayout(self.cmd_badge_host)
         title_top.addStretch()
         self.cmd_reason = QLabel("", self.cmd_bar)
+        self.cmd_reason.setObjectName("cmdReason")
         self.cmd_reason.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         title_stack.addStretch()
         title_stack.addLayout(title_top)
@@ -370,6 +380,7 @@ class MainWindow(QMainWindow):
         cb_lay.addWidget(self.cmd_mode_seg)
 
         self.cmd_daily_note = QLabel("沿用子任务模式", self.cmd_bar)
+        self.cmd_daily_note.setObjectName("cmdDailyNote")
         self.cmd_daily_note.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         cb_lay.addWidget(self.cmd_daily_note)
 
@@ -425,7 +436,7 @@ class MainWindow(QMainWindow):
         self.scan_timer.timeout.connect(self.refresh_windows)
         self.scan_timer.start()
         self.runtime_timer = QTimer(self)
-        self.runtime_timer.setInterval(60)
+        self.runtime_timer.setInterval(250)
         self.runtime_timer.timeout.connect(self._pump_launch)
         self.runtime_timer.start()
         # 窗口先显示，再开始后台检测；零窗口和检测慢都不改变启动入口。
@@ -489,11 +500,18 @@ class MainWindow(QMainWindow):
             self._manage_task_page(page)
             page.config_changed.connect(self._config_changed)
             return page
-        if key in ("freeclick", "general"):
+        if key == "freeclick":
             from .freeclick_page import FreeClickPage
+
+            page = FreeClickPage(parent=self.stack)
+            self._manage_task_page(page)
+            page.config_changed.connect(self._config_changed)
+            page.update_windows(self.window_states)
+            return page
+        if key == "general":
             from .inventory_panel import InventoryPanel
 
-            page = (FreeClickPage if key == "freeclick" else InventoryPanel)(parent=self.stack)
+            page = InventoryPanel(parent=self.stack)
             self._manage_task_page(page)
             page.config_changed.connect(self._config_changed)
             page.update_windows(self.window_states)
@@ -507,14 +525,16 @@ class MainWindow(QMainWindow):
             page.update_windows(self.window_states)
             return page
         if key in ("sniper", "treasure_map", "escort", "secret_realm", "experience"):
-            from .experience_page import ExperiencePage
-            from .sniper_page import SniperPage
-            from .treasure_map_page import TreasureMapPage
-            from .escort_page import EscortPage
-            from .secret_realm_page import SecretRealmPage
-
-            page_cls = {"sniper": SniperPage, "treasure_map": TreasureMapPage, "escort": EscortPage,
-                        "secret_realm": SecretRealmPage, "experience": ExperiencePage}[key]
+            if key == "sniper":
+                from .sniper_page import SniperPage as page_cls
+            elif key == "treasure_map":
+                from .treasure_map_page import TreasureMapPage as page_cls
+            elif key == "escort":
+                from .escort_page import EscortPage as page_cls
+            elif key == "secret_realm":
+                from .secret_realm_page import SecretRealmPage as page_cls
+            else:
+                from .experience_page import ExperiencePage as page_cls
             page = page_cls(parent=self.stack)
             self._manage_task_page(page)
             page.config_changed.connect(self._config_changed)
@@ -544,6 +564,8 @@ class MainWindow(QMainWindow):
             return
         if key not in titles:
             raise KeyError(f"未知页面: {key}")
+        if key == self.current_page and key in self.pages:
+            return
         if key not in self.pages:
             page = self._create_page(key, titles[key])
             self.stack.addWidget(page)
@@ -565,25 +587,25 @@ class MainWindow(QMainWindow):
         self.log_workspace.set_page(self.pages[key])
 
     def _refresh_nav_icons(self):
+        active_sys = next((k for k, b in self.sys_nav_buttons.items() if b.isChecked()), None)
+        state = (active_sys, T.current_appearance())
+        if state == self._last_nav_icon_state:
+            return
+        self._last_nav_icon_state = state
         p = T.current_palette()
         for key, button in self.sys_nav_buttons.items():
-            button.setIcon(svg_icon(key, p["ACCENT"] if button.isChecked() else p["TEXT_DIM"], 15))
+            button.setIcon(svg_icon(key, p["ACCENT"] if key == active_sys else p["TEXT_DIM"], 15))
 
     def _refresh_chrome_styles(self):
         p = T.current_palette()
         is_dark = T.current_appearance() == "dark"
-        self.logo_box.setStyleSheet(
-            f"background:{p['ACCENT']}; color:{p['ON_ACCENT']}; border-radius:7px; font-size:13px; font-weight:800;"
-        )
-        self.brand_lbl.setStyleSheet(f"color:{p['TEXT']}; font-size:14.5px; font-weight:700;")
         self.float_button.setIcon(svg_icon("float_win", p["TEXT_DIM"], 14))
-        self.selection_count.setStyleSheet(f"color:{p['TEXT_DIM']}; font-size:12px; font-weight:700;")
-        self.sys_hdr.setStyleSheet(f"color:{p['TEXT_SUBTLE']}; font-size:11.5px; font-weight:700; padding: 2px 4px;")
-        self.task_rail_hdr.setStyleSheet(f"color:{p['TEXT_SUBTLE']}; font-size:11.5px; font-weight:700; padding: 0 4px 4px;")
         self.theme_toggle_button.setText("切换浅色" if is_dark else "切换暗色")
         self.theme_toggle_button.setIcon(svg_icon("sun" if is_dark else "moon", p["TEXT_DIM"], 14))
+        self._last_nav_icon_state = None
         self._refresh_nav_icons()
         self._last_cmd_state = None
+        self._last_pump_sig = None
         if self.current_page is not None:
             self._refresh_task_rail(self._selection_locked())
             self._refresh_cmd_bar(self._selection_locked())
@@ -622,12 +644,7 @@ class MainWindow(QMainWindow):
         if key == "general":
             return "organize_bag"
         if key == "dungeon":
-            from types import SimpleNamespace
-            from ..tasks.daily import DailyTask
-            resolved = DailyTask._selected_dungeon(
-                SimpleNamespace(task_cfg=lambda name: cfg_mod.task_config(self.cfg, name))
-            )
-            return resolved or "dungeon"
+            return cfg_mod.selected_dungeon_name(self.cfg) or "dungeon"
         return key
 
     def _task_is_dry(self, key: str) -> bool:
@@ -635,17 +652,20 @@ class MainWindow(QMainWindow):
         if page is not None and hasattr(page, "is_dry_run"):
             return bool(page.is_dry_run())
         namespace = self._effective_task_namespace(key)
-        return bool(cfg_mod.task_config(self.cfg, namespace).get("dry_run", True))
+        return cfg_mod.task_dry_run(self.cfg, namespace)
 
     def _daily_summary_counts(self):
-        from .daily_page import normalize_steps
-        steps = normalize_steps(cfg_mod.task_config(self.cfg, "daily").get("steps"))
+        tasks_cfg = self.cfg.get("tasks") if isinstance(self.cfg, dict) else None
+        daily_cfg = tasks_cfg.get("daily") if isinstance(tasks_cfg, dict) else None
+        raw_steps = (daily_cfg.get("steps") if isinstance(daily_cfg, dict) and "steps" in daily_cfg
+                     else cfg_mod.DEFAULT_CONFIG["tasks"]["daily"].get("steps"))
+        steps = cfg_mod.normalize_daily_steps(raw_steps)
         exec_n = skip_n = 0
         for step in steps:
             if not step["enabled"]:
                 continue
             namespace = self._effective_task_namespace(step["task"])
-            if cfg_mod.task_config(self.cfg, namespace).get("dry_run", True):
+            if cfg_mod.task_dry_run(self.cfg, namespace):
                 skip_n += 1
             else:
                 exec_n += 1
@@ -728,7 +748,6 @@ class MainWindow(QMainWindow):
         self.cmd_icon.setPixmap(svg_pixmap(key, ink, 17))
         self.cmd_icon.setStyleSheet(f"background:{fill}; border-radius:8px;")
         self.cmd_title.setText(cur_title)
-        self.cmd_title.setStyleSheet(f"color:{p['TEXT']}; font-size:15px; font-weight:700;")
 
         if is_runnable:
             if running:
@@ -740,14 +759,9 @@ class MainWindow(QMainWindow):
                 self.cmd_badge_host.addWidget(make_badge(badge, tone, p))
                 self.cmd_reason.setText(reason)
             self.cmd_bar.setStyleSheet(f"QFrame#cmdBar {{ background:{bg}; border-bottom:1.5px solid {bd}; }}")
-            self.cmd_reason.setStyleSheet(f"color:{p['TEXT_DIM']}; font-size:12px;")
 
             self.cmd_mode_seg.setVisible(key != "daily")
             self.cmd_daily_note.setVisible(key == "daily")
-            self.cmd_daily_note.setStyleSheet(
-                f"background:{p['BG_CARD']}; color:{p['TEXT_DIM']}; border:1px solid {p['BORDER']}; "
-                "border-radius:6px; padding:4px 9px; font-size:12px; font-weight:600;"
-            )
             if key != "daily":
                 self.cmd_mode_seg.update_state(is_dry, p, enabled=not running and not locked)
 
@@ -778,7 +792,6 @@ class MainWindow(QMainWindow):
         else:
             self.cmd_bar.setStyleSheet(f"QFrame#cmdBar {{ background:{p['BG_CARD']}; border-bottom:1px solid {p['DIVIDER']}; }}")
             self.cmd_reason.setText(reason)
-            self.cmd_reason.setStyleSheet(f"color:{p['TEXT_DIM']}; font-size:12px;")
             self.cmd_mode_seg.setVisible(False)
             self.cmd_daily_note.setVisible(False)
             self.cmd_action_btn.setVisible(running)
@@ -808,6 +821,8 @@ class MainWindow(QMainWindow):
         if page is not None and key in self.RUNNABLE_KEYS and hasattr(page, "toggle_run"):
             page.toggle_run()
             self._last_cmd_state = None
+            self._last_selection_sync = None
+            self._last_pump_sig = None
             self._update_strip()
 
     def toggle_log(self):
@@ -844,6 +859,8 @@ class MainWindow(QMainWindow):
             if app.property("appearance") != self._settings.value("window/v3Appearance", "light"):
                 T.apply_theme(app, self._settings.value("window/v3Appearance", "light"))
             self._last_cmd_state = None
+            self._last_selection_sync = None
+            self._last_pump_sig = None
             self._update_strip()
             for page in self._task_pages():
                 if (not page._start_pending and not page._runtime_running()
@@ -1120,6 +1137,9 @@ class MainWindow(QMainWindow):
         if page.runner is not None:
             self._role_runs.append(page.runner)
             self._role_runs = self._role_runs[-16:]
+        self._last_pump_sig = None
+        if self.runtime_timer.interval() != 60:
+            self.runtime_timer.setInterval(60)
         self._update_strip()
 
     def _toggle_window(self, hwnd):
@@ -1191,11 +1211,33 @@ class MainWindow(QMainWindow):
         if changed:
             self.log_panel.append("队长窗口已变化，已重新指定左侧队长。", "warn", "窗口")
         from ..core import calib_profiles as calib
-        self.selection.write(self.cfg)
+        targets_raw = self.cfg.get("targets") if isinstance(self.cfg, dict) else None
+        sel_sync = (
+            id(self.cfg),
+            tuple(self.selection.order),
+            frozenset(self.selection.selected),
+            self.selection.captain,
+            self.selection.initialized,
+            tuple(targets_raw.get("selected_hwnds", ())) if isinstance(targets_raw, dict) and "selected_hwnds" in targets_raw else None,
+            targets_raw.get("captain_hwnd") if isinstance(targets_raw, dict) else None,
+        )
+        if sel_sync != self._last_selection_sync:
+            self.selection.write(self.cfg)
+            targets_after = self.cfg.get("targets") if isinstance(self.cfg, dict) else None
+            self._last_selection_sync = (
+                id(self.cfg),
+                tuple(self.selection.order),
+                frozenset(self.selection.selected),
+                self.selection.captain,
+                self.selection.initialized,
+                tuple(targets_after.get("selected_hwnds", ())) if isinstance(targets_after, dict) and "selected_hwnds" in targets_after else None,
+                targets_after.get("captain_hwnd") if isinstance(targets_after, dict) else None,
+            )
         selected = [i for i, h in enumerate(self.selection.order) if h in self.selection.selected]
         captain = self.selection.order.index(self.selection.captain) if self.selection.captain in self.selection.order else None
+        activities = self._window_activities()
         self.role_strip.update_windows(self.window_states, selected, captain, error,
-                                       activities=self._window_activities(), locked=locked,
+                                       activities=activities, locked=locked,
                                        target_size=calib.active_size(self.cfg))
         self.selection_count.setText(f"已选 {len(selected)} / {len(self.window_states)}")
         task_active = self._task_tabs_locked()
@@ -1215,6 +1257,8 @@ class MainWindow(QMainWindow):
                 page.start_button.setToolTip("" if selected else "请在左侧选择目标窗口")
         self._refresh_task_rail(locked)
         self._refresh_cmd_bar(locked)
+        running_key, _ = self._running_task_info()
+        self._last_pump_sig = (locked, running_key, tuple(sorted(activities.items())))
 
     def refresh_windows(self):
         if self._closed or self._scanning:
@@ -1310,6 +1354,9 @@ class MainWindow(QMainWindow):
         self._runtime = get_runtime()
         self.runner = self._runtime.create_runner(LaunchLoginTask(), self.cfg)
         self._launching = True
+        self._last_pump_sig = None
+        if self.runtime_timer.interval() != 60:
+            self.runtime_timer.setInterval(60)
         self.role_page.set_running(True)
         self.role_page.status.setText("启动检查中…")
         runner, runtime, bridge = self.runner, self._runtime, self.bridge
@@ -1363,11 +1410,15 @@ class MainWindow(QMainWindow):
         active_pages = [page for page in self._task_pages()
                         if page._start_pending or page._runtime_running()]
         launch_active = self._launching or self._runner_running()
-        # 沿用原 GUI 的热键解析与 core 的只读急停判据，不引入 Tk 窗口。
-        from .shortcuts import _parse_stop_hotkey
-        from ..core.emergency import get_cursor, in_failsafe_corner, vk_down
+        has_work = bool(launch_active or active_pages or self.runner is not None)
+        target_interval = 60 if (has_work or self.float_log is not None) else 250
+        if self.runtime_timer.interval() != target_interval:
+            self.runtime_timer.setInterval(target_interval)
 
         if launch_active or active_pages:
+            # 沿用原 GUI 的热键解析与 core 的只读急停判据，不引入 Tk 窗口。
+            from .shortcuts import _parse_stop_hotkey
+            from ..core.emergency import get_cursor, in_failsafe_corner, vk_down
             cfg = self.cfg
             try:
                 cx, cy = get_cursor()
@@ -1383,20 +1434,25 @@ class MainWindow(QMainWindow):
             self._hotkey_down = down
         else:
             self._hotkey_down = False
-        self._pump_task_logs()
-        self._update_float_state()
-        self._update_strip()
+        if has_work or self._runtime is not None:
+            self._pump_task_logs()
+        if self.float_log is not None:
+            self._update_float_state()
+        running_key, _ = self._running_task_info()
+        locked = self._selection_locked()
+        pump_sig = (locked, running_key, tuple(sorted(self._window_activities().items())))
+        if pump_sig != self._last_pump_sig:
+            self._update_strip()
         if self._runtime is None or self.runner is None:
             return
-        if self.runner is not None:
-            if not self._launching and not self._runner_running():
-                outcome = self.runner.outcome
-                names = {"completed": "已完成", "stopped": "已停止", "failed": "失败",
-                         "timeout": "超时", "partial": "部分完成"}
-                self.role_page.status.setText("启动登录：" + names.get(outcome, outcome))
-                self.role_page.set_running(False)
-                self.runner = None
-                self.refresh_windows()
+        if not self._launching and not self._runner_running():
+            outcome = self.runner.outcome
+            names = {"completed": "已完成", "stopped": "已停止", "failed": "失败",
+                     "timeout": "超时", "partial": "部分完成"}
+            self.role_page.status.setText("启动登录：" + names.get(outcome, outcome))
+            self.role_page.set_running(False)
+            self.runner = None
+            self.refresh_windows()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closed = True

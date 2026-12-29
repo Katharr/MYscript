@@ -11,15 +11,52 @@ import ctypes
 import ctypes.wintypes
 import threading
 
-import numpy as np
-import cv2
-import mss
-import pygetwindow as gw
-
-from . import vision
 from .window_probe import (DEFAULT_GAME_PROCESS_SPEC, _proc_basename,
                            is_game_window, parse_process_names,
                            position_sort_key, proc_image_path, proc_path_by_pid)
+
+
+def __getattr__(name):
+    """按需懒加载重库（cv2/numpy/mss/pygetwindow/vision），避免窗口扫描和启动期卡顿。"""
+    if name == "np":
+        import numpy as mod
+    elif name == "cv2":
+        import cv2 as mod
+    elif name == "mss":
+        import mss as mod
+    elif name == "gw":
+        import pygetwindow as mod
+    elif name == "vision":
+        from . import vision as mod
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = mod
+    return mod
+
+
+def _get_gw():
+    mod = globals().get("gw")
+    return mod if mod is not None else __getattr__("gw")
+
+
+def _get_cv2():
+    mod = globals().get("cv2")
+    return mod if mod is not None else __getattr__("cv2")
+
+
+def _get_np():
+    mod = globals().get("np")
+    return mod if mod is not None else __getattr__("np")
+
+
+def _get_mss():
+    mod = globals().get("mss")
+    return mod if mod is not None else __getattr__("mss")
+
+
+def _get_vision():
+    mod = globals().get("vision")
+    return mod if mod is not None else __getattr__("vision")
 
 
 # 句柄相关的 user32 函数：必须显式声明 restype/argtypes 为 HWND(=void*)，
@@ -52,6 +89,126 @@ _user32.IsIconic.argtypes = [ctypes.wintypes.HWND]
 _user32.IsIconic.restype = ctypes.wintypes.BOOL
 _user32.GetWindowPlacement.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(_WINDOWPLACEMENT)]
 _user32.GetWindowPlacement.restype = ctypes.wintypes.BOOL
+_EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+_user32.EnumWindows.argtypes = [_EnumWindowsProc, ctypes.wintypes.LPARAM]
+_user32.EnumWindows.restype = ctypes.wintypes.BOOL
+_user32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR, ctypes.c_int]
+_user32.GetWindowTextW.restype = ctypes.c_int
+_user32.GetWindowTextLengthW.argtypes = [ctypes.wintypes.HWND]
+_user32.GetWindowTextLengthW.restype = ctypes.c_int
+_user32.GetWindowRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
+_user32.GetWindowRect.restype = ctypes.wintypes.BOOL
+_user32.IsZoomed.argtypes = [ctypes.wintypes.HWND]
+_user32.IsZoomed.restype = ctypes.wintypes.BOOL
+_user32.SetWindowPos.argtypes = [
+    ctypes.wintypes.HWND, ctypes.wintypes.HWND,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.wintypes.UINT,
+]
+_user32.SetWindowPos.restype = ctypes.wintypes.BOOL
+_user32.PostMessageW.argtypes = [
+    ctypes.wintypes.HWND, ctypes.wintypes.UINT, ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+]
+_user32.PostMessageW.restype = ctypes.wintypes.BOOL
+
+
+class _Win32Window:
+    """轻量原生 Win32 顶层窗口包装，替代 pygetwindow.Win32Window 避免重库导入与枚举开销。"""
+
+    def __init__(self, hwnd, title=None):
+        self._hWnd = int(hwnd)
+        self._cached_title = title
+
+    def _rect(self):
+        rect = ctypes.wintypes.RECT()
+        if not _user32.GetWindowRect(self._hWnd, ctypes.byref(rect)):
+            return (0, 0, 0, 0)
+        return (int(rect.left), int(rect.top), int(rect.right - rect.left), int(rect.bottom - rect.top))
+
+    @property
+    def title(self):
+        if self._cached_title is not None:
+            return self._cached_title
+        length = _user32.GetWindowTextLengthW(self._hWnd)
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        _user32.GetWindowTextW(self._hWnd, buf, length + 1)
+        return buf.value
+
+    @property
+    def left(self):
+        return self._rect()[0]
+
+    @property
+    def top(self):
+        return self._rect()[1]
+
+    @property
+    def width(self):
+        return self._rect()[2]
+
+    @property
+    def height(self):
+        return self._rect()[3]
+
+    @property
+    def isMinimized(self):
+        return bool(_user32.IsIconic(self._hWnd))
+
+    @property
+    def isMaximized(self):
+        return bool(_user32.IsZoomed(self._hWnd))
+
+    @property
+    def isActive(self):
+        return int(_user32.GetForegroundWindow() or 0) == self._hWnd
+
+    def restore(self):
+        _user32.ShowWindow(self._hWnd, 9)
+
+    def minimize(self):
+        _user32.ShowWindow(self._hWnd, 6)
+
+    def maximize(self):
+        _user32.ShowWindow(self._hWnd, 3)
+
+    def activate(self):
+        _user32.SetForegroundWindow(self._hWnd)
+
+    def moveTo(self, x, y):
+        _user32.SetWindowPos(self._hWnd, 0, int(x), int(y), 0, 0, 0x0001 | 0x0004)
+
+    def resizeTo(self, w, h):
+        _user32.SetWindowPos(self._hWnd, 0, 0, 0, int(w), int(h), 0x0002 | 0x0004)
+
+    def close(self):
+        _user32.PostMessageW(self._hWnd, 0x0010, 0, 0)
+
+
+def _enum_windows(title_substr=""):
+    """原生 EnumWindows 枚举顶层窗口；若外部/测试显式访问或 patch 了 gw，则优先沿用 gw。"""
+    if "gw" in globals():
+        return globals()["gw"].getAllWindows()
+    results = []
+    buf = ctypes.create_unicode_buffer(512)
+
+    def _cb(hwnd, _lp):
+        try:
+            if not hwnd:
+                return True
+            if title_substr:
+                n = _user32.GetWindowTextW(hwnd, buf, 512)
+                if not n or title_substr not in buf.value:
+                    return True
+                results.append(_Win32Window(hwnd, buf.value))
+            else:
+                results.append(_Win32Window(hwnd))
+        except Exception:
+            pass
+        return True
+
+    _user32.EnumWindows(_EnumWindowsProc(_cb), 0)
+    return results
 
 _kernel32 = ctypes.windll.kernel32
 _kernel32.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
@@ -306,7 +463,7 @@ def own_window_frames():
     """
     out = []
     try:
-        wins = gw.getAllWindows()
+        wins = _enum_windows("")
     except Exception:
         return out
     for w in wins:
@@ -426,7 +583,7 @@ class GameWindow:
     def locate(self):
         """按标题关键字找窗口，找到返回 True。"""
         candidates = []
-        for w in gw.getAllWindows():
+        for w in _enum_windows(self.title_substr):
             if _match_basic(w, self.title_substr):
                 candidates.append(w)
         if not candidates:
@@ -750,7 +907,7 @@ def locate_all(title_substr, offset=(0, 0), max_n=0, include_minimized=False):
       GameWindow.activate() 还原并置前。此时最小化窗口的尺寸门槛也一并放宽（见 _match_basic）。
     """
     found = []
-    for w in gw.getAllWindows():
+    for w in _enum_windows(title_substr):
         try:
             if not _match_basic(w, title_substr, allow_minimized=include_minimized):
                 continue
@@ -773,7 +930,7 @@ def locate_desktop_windows(title_substr="", offset=(0, 0), min_size=(200, 160)):
     """
     min_w, min_h = min_size
     found = []
-    for w in gw.getAllWindows():
+    for w in _enum_windows(""):
         try:
             if w.isMinimized or w.width <= min_w or w.height <= min_h:
                 continue
@@ -1071,7 +1228,7 @@ _tls = threading.local()
 def _get_sct():
     sct = getattr(_tls, "sct", None)
     if sct is None:
-        sct = mss.mss()
+        sct = _get_mss().mss()
         _tls.sct = sct
     return sct
 
@@ -1085,8 +1242,10 @@ def grab(rect):
         left, top, w, h = rect
         raw = _get_sct().grab({"left": int(left), "top": int(top),
                                "width": int(w), "height": int(h)})
-        img = np.array(raw)  # BGRA
-        result = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+        np_mod = _get_np()
+        cv2_mod = _get_cv2()
+        img = np_mod.array(raw)  # BGRA
+        result = cv2_mod.cvtColor(img, cv2_mod.COLOR_BGRA2BGR)
     except Exception:
         if session is not None:
             session.invalidate()
@@ -1111,8 +1270,9 @@ SIZE_TOL = 4          # 与标定尺寸相差 ≤4px 视为同尺寸（窗口外
 
 def _resize(img, w, h):
     """按目标宽高缩放（缩小时 INTER_AREA、放大时 INTER_LINEAR，与 list_row._scaled 一致）。"""
-    interp = cv2.INTER_AREA if (w * h) < (img.shape[1] * img.shape[0]) else cv2.INTER_LINEAR
-    return cv2.resize(img, (max(6, int(w)), max(6, int(h))), interpolation=interp)
+    cv2_mod = _get_cv2()
+    interp = cv2_mod.INTER_AREA if (w * h) < (img.shape[1] * img.shape[0]) else cv2_mod.INTER_LINEAR
+    return cv2_mod.resize(img, (max(6, int(w)), max(6, int(h))), interpolation=interp)
 
 
 class ScaledScene:
@@ -1231,7 +1391,7 @@ class ScaledScene:
     def match(self, template_bgr, threshold):
         """在【缩放后画面】里匹配模板；命中返回缩放后坐标 (cx, cy, score)，否则 None。
         ⚠ 拿去点击前必须 to_screen()。"""
-        return vision.match_scaled(self.img, template_bgr, threshold, 1.0 / self._scale)
+        return _get_vision().match_scaled(self.img, template_bgr, threshold, 1.0 / self._scale)
 
 
 def grab_scene(rect, calib_size=None):
