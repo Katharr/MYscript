@@ -255,6 +255,14 @@ def _style_sheet(font_height):
     /* UI 4.0 卡片与原子控件（精确对象名，避免污染子控件边框） */
     QFrame#protoCard {{ background: {p['BG_CARD']}; border: 1px solid {p['DIVIDER']}; border-radius: 10px; }}
     QFrame#cardHdr {{ border: none; border-bottom: 1px solid {p['DIVIDER']}; background: transparent; }}
+    QFrame#cardHdr[folded="true"] {{ border-bottom: none; }}
+    QToolButton#cardFoldBtn {{
+        border: none; border-radius: 6px; background: transparent; color: {p['TEXT']};
+        font-size: 13.5px; font-weight: 700; padding: 2px 6px; min-height: 24px; text-align: left;
+    }}
+    QToolButton#cardFoldBtn:hover:enabled {{ background: {p['BG_HOVER']}; color: {p['TEXT']}; }}
+    QToolButton#cardFoldBtn:focus {{ border: 1px solid {p['ACCENT']}; }}
+    QFrame#settingsFooter {{ background: {p['BG_CARD']}; border-top: 1px solid {p['DIVIDER']}; }}
     QWidget#cardBody {{ background: transparent; border: none; }}
     QFrame#fieldRow {{ border: none; border-bottom: 1px solid {p['DIVIDER']}; background: transparent; }}
     QFrame#fieldRow[last="true"] {{ border-bottom: none; }}
@@ -357,8 +365,17 @@ def _style_sheet(font_height):
     }}
     QPushButton[role="navigation"] {{ text-align: left; border-color: transparent; background: transparent; }}
     QPushButton[role="navigation"]:hover {{ background: {BUTTON_HOVER}; }}
-    QPushButton[role="navigation"]:checked, QPushButton[role="profile"]:checked {{
+    QPushButton[role="navigation"]:checked {{
         background: {SELECTION}; color: {ACCENT}; border-color: transparent; border-left: 3px solid {ACCENT}; font-weight: 600;
+    }}
+    QPushButton[role="profile"] {{
+        background: {p['BG_SUB']}; color: {p['TEXT']}; border: 1px solid {p['BORDER']};
+        border-radius: 7px; padding: 5px 12px; font-weight: 500;
+    }}
+    QPushButton[role="profile"]:hover:enabled {{ background: {p['BG_HOVER']}; border-color: {p['BORDER_HOVER']}; }}
+    QPushButton[role="profile"]:checked {{
+        background: {p['ACCENT_SOFT']}; color: {p['ACCENT']};
+        border: 1px solid {p['ACCENT']}; font-weight: 700;
     }}
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
         min-height: {content_height}px; padding: 5px 10px;

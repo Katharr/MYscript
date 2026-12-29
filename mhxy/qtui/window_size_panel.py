@@ -1,25 +1,24 @@
-"""窗口尺寸组及只读尺寸列表；窗口实际调整交给主窗口的后台操作。"""
+"""窗口尺寸组及只读分辨率一致性对比表；窗口实际调整交给主窗口的后台操作。"""
 
 import copy
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
-    QInputDialog, QLabel, QPushButton, QVBoxLayout, QWidget,
+    QButtonGroup, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
+    QInputDialog, QLabel, QPushButton, QVBoxLayout,
 )
 
 from ..core import calib_profiles as calib, config as cfg_mod
 from . import theme as T
-from .widgets import FlowLayout
+from .widgets import Card, CheckTable, FlowLayout, make_badge, update_badge
 
 
-class WindowSizePanel(QFrame):
+class WindowSizePanel(Card):
     config_changed = Signal(object)
     restore_requested = Signal()
     editing_changed = Signal()
 
     def __init__(self, parent=None, cfg=None):
-        super().__init__(parent)
         self.cfg = copy.deepcopy(cfg) if cfg is not None else cfg_mod.load_config()
         self.states = []
         self.selected = set()
@@ -27,16 +26,20 @@ class WindowSizePanel(QFrame):
         self._error = ""
         self._editing = False
         self._context = None
-        self.setObjectName("activityCard")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
-        title = QLabel("窗口尺寸", self)
-        title.setProperty("role", "section")
-        layout.addWidget(title)
-        self.summary = QLabel(self)
+        self.profile_badge = make_badge("未记录", "neutral")
+        super().__init__("游戏窗口尺寸组", "role_window", extra_widget=self.profile_badge, parent=parent)
+        self.profile_badge.setParent(self)
+
+        banner = QFrame(self)
+        banner.setObjectName("infoBanner")
+        bl = QHBoxLayout(banner)
+        bl.setContentsMargins(12, 8, 12, 8)
+        self.summary = QLabel(banner)
+        self.summary.setObjectName("infoBannerText")
         self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
+        bl.addWidget(self.summary, 1)
+        self.body.addWidget(banner)
+
         profiles = FlowLayout()
         self.profile_group = QButtonGroup(self)
         self.profile_buttons = []
@@ -48,7 +51,8 @@ class WindowSizePanel(QFrame):
             button.clicked.connect(lambda checked=False, i=index: self.activate_profile(i))
             profiles.addWidget(button)
             self.profile_buttons.append(button)
-        layout.addLayout(profiles)
+        self.body.addLayout(profiles)
+
         actions = FlowLayout()
         self.restore_button = QPushButton(self)
         T.set_role(self.restore_button, "primary")
@@ -59,23 +63,22 @@ class WindowSizePanel(QFrame):
         self.manage_button.clicked.connect(self.manage_profiles)
         for button in (self.restore_button, self.record_button, self.manage_button):
             actions.addWidget(button)
-        layout.addLayout(actions)
+        self.body.addLayout(actions)
+
         self.reason = QLabel(self)
+        self.reason.setObjectName("fieldDesc")
         self.reason.setWordWrap(True)
-        self.reason.setProperty("role", "muted")
-        layout.addWidget(self.reason)
+        self.body.addWidget(self.reason)
+
         self.status = QLabel(self)
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.hide()
-        layout.addWidget(self.status)
-        self.window_list = QWidget(self)
-        self.rows = QGridLayout(self.window_list)
-        self.rows.setContentsMargins(0, 6, 0, 0)
-        self.rows.setHorizontalSpacing(12)
-        self.rows.setVerticalSpacing(8)
-        self.rows.setColumnStretch(0, 1)
-        layout.addWidget(self.window_list)
+        self.body.addWidget(self.status)
+
+        self.size_table = CheckTable(["角色", "当前尺寸", "尺寸状态"], self)
+        self.window_list = self.size_table
+        self.body.addWidget(self.size_table)
         self.row_labels = {}
         self.refresh_profiles()
 
@@ -99,6 +102,7 @@ class WindowSizePanel(QFrame):
         prefix = active["label"] + " · " if active else ""
         count = len(self.selected)
         self.summary.setText(f"当前尺寸组：{prefix}{target}　·　已选 {count} 个角色")
+        update_badge(self.profile_badge, f"{prefix}{target}" if size else "未记录", "info" if size else "neutral")
         self.profile_group.setExclusive(False)
         for index, button in enumerate(self.profile_buttons):
             profile = self.profiles[index] if index < len(self.profiles) else None
@@ -121,36 +125,39 @@ class WindowSizePanel(QFrame):
         self._render_windows(size)
 
     def _render_windows(self, base):
-        while self.rows.count():
-            item = self.rows.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
         self.row_labels = {}
-        for column, text in enumerate(("角色", "当前尺寸", "尺寸状态")):
-            label = QLabel(text, self.window_list)
-            label.setProperty("role", "muted")
-            self.rows.addWidget(label, 0, column)
-        for row, state in enumerate(self.states, 1):
+        rows = []
+        for state in self.states:
             size = state.size
             match = bool(base and size and all(abs(a - b) <= calib.SIZE_TOL for a, b in zip(base, size)))
-            comparison = ("检测失败" if state.status == "failed" else "未读取" if not size else
-                          "无基准" if not base else "一致" if match else "不一致")
-            name = ("● " if state.hwnd in self.selected else "") + state.label
-            values = [name, f"{size[0]}×{size[1]}" if size else "—", comparison]
-            labels = []
-            for column, text in enumerate(values):
-                label = QLabel(text, self.window_list)
-                label.setTextFormat(Qt.TextFormat.PlainText)
-                label.setWordWrap(True)
-                label.setToolTip(state.label + (" · 已最小化" if state.minimized else ""))
-                self.rows.addWidget(label, row, column)
-                labels.append(label)
-            T.set_tone(labels[2], "error" if state.status == "failed" else
-                       "success" if match else "warning" if base and size else "")
+            if state.status == "failed":
+                comparison, badge_tone, text_tone = "检测失败", "err", "error"
+            elif not size:
+                comparison, badge_tone, text_tone = "未读取", "neutral", ""
+            elif not base:
+                comparison, badge_tone, text_tone = "无基准", "neutral", ""
+            elif match:
+                comparison, badge_tone, text_tone = "一致", "ok", "success"
+            else:
+                comparison, badge_tone, text_tone = "不一致", "warn", "warning"
+            tip = state.label + (" · 已最小化" if state.minimized else "")
+            name_lbl = QLabel(("● " if state.hwnd in self.selected else "") + state.label, self.size_table)
+            name_lbl.setTextFormat(Qt.TextFormat.PlainText)
+            name_lbl.setToolTip(tip)
+            size_lbl = QLabel(f"{size[0]}×{size[1]}" if size else "—", self.size_table)
+            size_lbl.setTextFormat(Qt.TextFormat.PlainText)
+            size_lbl.setToolTip(tip)
+            status_badge = make_badge(comparison, badge_tone)
+            status_badge.setToolTip(tip)
+            T.set_tone(status_badge, text_tone)
+            labels = [name_lbl, size_lbl, status_badge]
             self.row_labels[state.hwnd] = labels
-        if not self.states:
-            self.rows.addWidget(QLabel("未检测到游戏窗口", self.window_list), 1, 0, 1, 3)
+            rows.append(labels)
+        if not rows:
+            empty_lbl = QLabel("未检测到游戏窗口", self.size_table)
+            empty_lbl.setObjectName("fieldDesc")
+            rows.append([empty_lbl, QLabel("—", self.size_table), make_badge("等待检测", "neutral")])
+        self.size_table.set_rows(rows)
 
     def set_status(self, message, level="info"):
         self.status.setText(message)
@@ -248,12 +255,19 @@ class WindowSizePanel(QFrame):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("管理尺寸组")
+        dialog.setMinimumWidth(360)
         layout = QVBoxLayout(dialog)
+        layout.setSpacing(8)
         for profile in self.profiles:
-            row = QHBoxLayout()
-            row.addWidget(QLabel(f"{profile['label']} · {calib.size_text(profile)}", dialog), 1)
-            remove = QPushButton("删除（保留模板）", dialog)
-            T.set_role(remove, "danger")
+            row_frame = QFrame(dialog)
+            row_frame.setObjectName("dailyRow")
+            row = QHBoxLayout(row_frame)
+            row.setContentsMargins(12, 8, 12, 8)
+            title = QLabel(f"{profile['label']} · {calib.size_text(profile)}", row_frame)
+            title.setObjectName("dailyRowTitle")
+            row.addWidget(title, 1)
+            remove = QPushButton("删除（保留模板）", row_frame)
+            remove.setProperty("role", "rowDanger")
             def delete(checked=False, pid=profile["id"], button=remove):
                 if self.delete_profile(pid):
                     button.setText("已删除")
@@ -264,7 +278,7 @@ class WindowSizePanel(QFrame):
                     feedback.show()
             remove.clicked.connect(delete)
             row.addWidget(remove)
-            layout.addLayout(row)
+            layout.addWidget(row_frame)
         feedback = QLabel(dialog)
         feedback.setWordWrap(True)
         feedback.hide()

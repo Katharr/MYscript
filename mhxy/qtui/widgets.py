@@ -590,6 +590,91 @@ class Card(QFrame):
             direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
             if self._hdr_layout.direction() != direction:
                 self._hdr_layout.setDirection(direction)
+                self._hdr_layout.invalidate()
+                self.updateGeometry()
+
+    def _on_theme_changed(self):
+        self._icon_label.setPixmap(svg_pixmap(self._icon_name, T.current_palette()["ACCENT"], 16))
+
+
+class CollapsibleCard(QFrame):
+    """可折叠 UI 4.0 圆角卡片，兼容 CollapsibleSection 的 toggle/content/set_expanded 接口。"""
+
+    def __init__(self, title: str, icon_name: str, pal: dict | None = None,
+                 extra_widget: QWidget | None = None, parent=None):
+        super().__init__(parent)
+        p = pal if pal is not None else T.current_palette()
+        self._icon_name = icon_name
+        self._extra_widget = extra_widget
+        self.setObjectName("protoCard")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self._hdr = QFrame(self)
+        self._hdr.setObjectName("cardHdr")
+        self._hdr_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self._hdr)
+        self._hdr_layout.setContentsMargins(12, 8, 14, 8)
+        self._hdr_layout.setSpacing(8)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(6)
+        self._icon_label = QLabel(self._hdr)
+        self._icon_label.setPixmap(svg_pixmap(icon_name, p["ACCENT"], 16))
+        self._icon_label.setFixedSize(16, 16)
+        self._icon_label.setStyleSheet("border:none; background:transparent;")
+        self.toggle = QToolButton(self._hdr)
+        self.toggle.setObjectName("cardFoldBtn")
+        self.toggle.setText(title)
+        self.toggle.setCheckable(True)
+        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        title_row.addWidget(self._icon_label)
+        title_row.addWidget(self.toggle, 1)
+        self._hdr_layout.addLayout(title_row, 1)
+        if extra_widget is not None:
+            extra_wrap = QHBoxLayout()
+            extra_wrap.setContentsMargins(0, 0, 0, 0)
+            extra_wrap.setSpacing(6)
+            extra_wrap.addWidget(extra_widget)
+            extra_wrap.addStretch(0)
+            self._extra_wrap = extra_wrap
+            self._hdr_layout.addLayout(extra_wrap, 0)
+        else:
+            self._extra_wrap = None
+        root.addWidget(self._hdr)
+
+        self.content = QWidget(self)
+        self.content.setObjectName("cardBody")
+        root.addWidget(self.content)
+
+        self.toggle.toggled.connect(self._apply_expanded)
+        self._apply_expanded(False)
+        T.events().changed.connect(self._on_theme_changed)
+
+    def _apply_expanded(self, expanded: bool) -> None:
+        self.toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.content.setVisible(expanded)
+        self._hdr.setProperty("folded", "false" if expanded else "true")
+        self._hdr.style().unpolish(self._hdr)
+        self._hdr.style().polish(self._hdr)
+        self._hdr.update()
+
+    def set_expanded(self, expanded: bool) -> None:
+        self.toggle.setChecked(bool(expanded))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._extra_wrap is not None:
+            stacked = event.size().width() < 420
+            direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+            if self._hdr_layout.direction() != direction:
+                self._hdr_layout.setDirection(direction)
+                self._hdr_layout.invalidate()
+                self.updateGeometry()
 
     def _on_theme_changed(self):
         self._icon_label.setPixmap(svg_pixmap(self._icon_name, T.current_palette()["ACCENT"], 16))
@@ -635,6 +720,8 @@ class _FieldRow(QFrame):
         direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
         if self._layout.direction() != direction:
             self._layout.setDirection(direction)
+            self._layout.invalidate()
+            self.updateGeometry()
 
 
 def field_row(title: str, desc: str, control: QWidget,

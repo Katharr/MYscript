@@ -7,7 +7,7 @@ UI 4.0（A+B 融合版）PySide6 桌面界面的视觉、四段式布局与重�
 | 改动范围 | 有效文档 |
 | --- | --- |
 | 经验链购买、挂机寻物、NPC 返回与工单接续 | [经验链规则与验收记录](experience.md) |
-| UI 4.0 视觉令牌、四段式布局、双主题与组件范围 | GitHub Issue `#5`（`gh issue view 5`） |
+| UI 4.0 视觉令牌、四段式布局、双主题与组件规范 | [UI 4.0 视觉设计规范](ui-v4-design.md) · GitHub Issue `#5`（`gh issue view 5`） |
 | 执行角色、全局队长、运行目标与状态 | [统一选窗契约](13-shared-window-selection.md) |
 | 游戏窗口尺寸与尺寸组 | [角色与窗口尺寸组](14-role-window-sizes.md) |
 | 通用标定、逐项覆盖与资产 | [通用标定](15-common-calibration.md) |

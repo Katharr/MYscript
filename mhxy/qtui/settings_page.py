@@ -1,22 +1,110 @@
-"""Qt 设置页；只编辑已有字段，校验通过后合并最新配置并保存。"""
+"""Qt 设置页（UI 4.0 卡片化）；只编辑已有字段，校验通过后合并最新配置并保存。"""
 
 import math
 import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QBoxLayout, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QScrollArea, QVBoxLayout, QWidget,
 )
-from .widgets import ComboBox as QComboBox, FormLayout as QFormLayout, number_with_unit, set_field_width
 
 from ..core import config as cfg_mod
 from ..core import config_bundle as bundle_mod
+from . import theme as T
 from .shortcuts import (
     DEFAULT_FAILSAFE, DEFAULT_STOP_HOTKEY, FAILSAFE_CORNERS, HOTKEY_NAMES,
     _compose_stop_hotkey, _split_stop_hotkey,
 )
-from . import theme as T
+from .widgets import (
+    Card, ComboBox as QComboBox, FlowLayout,
+    field_row, number_with_unit, set_field_width,
+)
+
+
+class _SpeedItem(QFrame):
+    """紧凑参数项：宽屏左右并排且输入框严丝合缝竖直对齐，窄窗自动上下折行。"""
+
+    def __init__(self, title: str, range_text: str, control: QWidget, parent=None):
+        super().__init__(parent)
+        self.setObjectName("fieldRow")
+        self.setProperty("last", "false")
+        self._layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self._layout.setContentsMargins(0, 6, 0, 8)
+        self._layout.setSpacing(8)
+        left = QVBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(2)
+        t = QLabel(title, self)
+        t.setObjectName("fieldTitle")
+        t.setWordWrap(True)
+        d = QLabel(range_text, self)
+        d.setObjectName("fieldDesc")
+        d.setWordWrap(True)
+        left.addWidget(t)
+        left.addWidget(d)
+        self._layout.addLayout(left, 1)
+        ctrl_slot = QWidget(self)
+        ctrl_slot.setObjectName("cleanHost")
+        ctrl_slot.setFixedWidth(180)
+        slot_lay = QHBoxLayout(ctrl_slot)
+        slot_lay.setContentsMargins(0, 0, 0, 0)
+        slot_lay.setSpacing(0)
+        slot_lay.addWidget(control, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        slot_lay.addStretch(1)
+        self._layout.addWidget(ctrl_slot, 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        stacked = event.size().width() < 300
+        direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+        if self._layout.direction() != direction:
+            self._layout.setDirection(direction)
+            self._layout.invalidate()
+            self.updateGeometry()
+
+
+class _TwoColumnGrid(QWidget):
+    """响应式双列参数网格：宽屏 2 列，窄窗自动折为单列，只移动格子坐标不重建控件。"""
+
+    BREAKPOINT = 540
+
+    def __init__(self, items: list[QWidget], parent=None):
+        super().__init__(parent)
+        self.setObjectName("cleanHost")
+        self._items = list(items)
+        self._cols = None
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(18)
+        self._grid.setVerticalSpacing(6)
+        self._relayout(2)
+
+    def _relayout(self, cols: int):
+        if cols == self._cols:
+            return
+        self._cols = cols
+        while self._grid.count():
+            self._grid.takeAt(0)
+        for c in range(2):
+            self._grid.setColumnStretch(c, 1 if c < cols else 0)
+        total = len(self._items)
+        for idx, widget in enumerate(self._items):
+            if cols == 2:
+                r, c = divmod(idx, 2)
+                last = idx >= total - 2
+            else:
+                r, c = idx, 0
+                last = idx == total - 1
+            widget.setProperty("last", "true" if last else "false")
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            self._grid.addWidget(widget, r, c)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._relayout(2 if event.size().width() >= self.BREAKPOINT else 1)
 
 
 class ExportSectionsDialog(QDialog):
@@ -25,30 +113,38 @@ class ExportSectionsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("选择导出内容")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(440)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(*([T.SPACE_LG] * 4))
-        layout.setSpacing(T.SPACE_SM)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
 
         hint = QLabel("勾选要打包的配置分组（本机路径、窗口句柄、点击偏移与历史统计永不导出）：", self)
+        hint.setObjectName("fieldDesc")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
         self.checkboxes: dict[str, QCheckBox] = {}
         for key in bundle_mod.ALL_SECTIONS:
             meta = bundle_mod.SECTION_META[key]
-            box = QCheckBox(meta["title"], self)
+            row_card = QFrame(self)
+            row_card.setObjectName("dailyRow")
+            rl = QVBoxLayout(row_card)
+            rl.setContentsMargins(12, 8, 12, 8)
+            rl.setSpacing(2)
+            box = QCheckBox(meta["title"], row_card)
             box.setChecked(True)
             box.toggled.connect(self._update_buttons)
-            layout.addWidget(box)
-            desc = QLabel(meta["description"], self)
-            T.set_role(desc, "muted")
+            rl.addWidget(box)
+            desc = QLabel(meta["description"], row_card)
+            desc.setObjectName("fieldDesc")
             desc.setWordWrap(True)
-            desc.setContentsMargins(24, 0, 0, T.SPACE_SM)
-            layout.addWidget(desc)
+            desc.setContentsMargins(28, 0, 0, 0)
+            rl.addWidget(desc)
+            layout.addWidget(row_card)
             self.checkboxes[key] = box
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel, self)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         self.export_button = buttons.addButton("选择保存位置…", QDialogButtonBox.ButtonRole.AcceptRole)
         T.set_role(self.export_button, "primary")
         buttons.accepted.connect(self.accept)
@@ -93,102 +189,163 @@ class SettingsPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._interaction_locked = False
-        T.set_role(self, "page")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(*([T.SPACE_LG] * 4))
-        heading = QLabel("设置", self)
-        heading.setProperty("role", "heading")
-        layout.addWidget(heading)
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        content = QWidget(scroll)
-        content.setObjectName("settingsBody")
-        content.setMaximumWidth(720)
-        form = QFormLayout(content, label_width=176)
-        self._section(form, "窗口与识别", content)
-        self.window_title = QLineEdit(content)
+        self.setObjectName("page_settings")
+        T.set_role(self, "v4page")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.body_scroll = QScrollArea(self)
+        self.body_scroll.setObjectName("cleanScroll")
+        self.body_scroll.setWidgetResizable(True)
+        self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.body = QWidget(self.body_scroll)
+        self.body.setObjectName("v4PageBody")
+        body_lay = QVBoxLayout(self.body)
+        body_lay.setContentsMargins(16, 14, 16, 16)
+        body_lay.setSpacing(12)
+        self.body_scroll.setWidget(self.body)
+        root.addWidget(self.body_scroll, 1)
+
+        # ---- 卡片 1：窗口与识别 ----
+        win_card = Card("窗口与识别", "role_window", parent=self.body)
+        self.window_title = QLineEdit(win_card)
         set_field_width(self.window_title, "name")
-        form.addRow("游戏窗口标题关键字", self.window_title)
-        self.threshold = QLineEdit(content)
+        win_card.body.addWidget(field_row(
+            "游戏窗口标题关键字", "用于枚举与定位目标游戏窗口", self.window_title,
+        ))
+        self.threshold = QLineEdit(win_card)
         self.threshold.setToolTip("0.60～0.99")
         set_field_width(self.threshold, "number")
-        form.addRow("识别置信度", self.threshold)
-        self._section(form, "输入与外观", content)
-        self.backend = QComboBox(content)
+        win_card.body.addWidget(field_row(
+            "识别置信度", "模板匹配默认阈值（0.60～0.99）", self.threshold, with_divider=False,
+        ))
+        body_lay.addWidget(win_card)
+
+        # ---- 卡片 2：输入、安全急停与外观 ----
+        safety_card = Card("输入、安全急停与外观", "settings", parent=self.body)
+        self.backend = QComboBox(safety_card)
         set_field_width(self.backend, "short")
         self.backend.addItems(["sendinput", "pyautogui", "pydirectinput"])
-        form.addRow("鼠标输入后端", self.backend)
-        hotkey = QWidget(content)
-        row = QHBoxLayout(hotkey)
-        row.setContentsMargins(0, 0, 0, 0)
+        safety_card.body.addWidget(field_row(
+            "鼠标输入后端", "默认使用 sendinput，保持拟人化输入策略", self.backend,
+        ))
+
+        hotkey = QWidget(safety_card)
+        hotkey.setObjectName("cleanHost")
+        hk_lay = FlowLayout(spacing=6)
+        hotkey.setLayout(hk_lay)
         self.modifiers = [QCheckBox(name, hotkey) for name in ("Ctrl", "Alt", "Shift")]
         for checkbox in self.modifiers:
-            row.addWidget(checkbox)
+            hk_lay.addWidget(checkbox)
         self.hotkey_key = QComboBox(hotkey)
         set_field_width(self.hotkey_key, "hotkey")
         self.hotkey_key.addItems(HOTKEY_NAMES)
-        row.addWidget(self.hotkey_key)
-        row.addStretch()
+        hk_lay.addWidget(self.hotkey_key)
         hotkey.setToolTip("停止全部任务")
-        form.addRow("急停快捷键", hotkey)
-        self.failsafe = QComboBox(content)
+        safety_card.body.addWidget(field_row(
+            "急停快捷键", "任意页面与悬浮条模式下均可一键停止全部任务", hotkey,
+        ))
+
+        self.failsafe = QComboBox(safety_card)
         set_field_width(self.failsafe, "short")
         for value, label in FAILSAFE_CORNERS.items():
             self.failsafe.addItem(label, value)
-        form.addRow("失控急停角", self.failsafe)
-        self.appearance = QComboBox(content)
+        safety_card.body.addWidget(field_row(
+            "失控急停角", "任务运行时将鼠标甩至该屏幕角落立即停止", self.failsafe,
+        ))
+
+        self.appearance = QComboBox(safety_card)
         set_field_width(self.appearance, "short")
         self.appearance.addItem("夜间", "dark")
         self.appearance.addItem("白天", "light")
-        form.addRow("外观", self.appearance)
-        self._section(form, "速度与节奏", content)
+        safety_card.body.addWidget(field_row(
+            "界面外观主题", "支持极昼浅色与黑曜石暗色一键切换并自动记忆", self.appearance, with_divider=False,
+        ))
+        body_lay.addWidget(safety_card)
+
+        # ---- 卡片 3：拟人化与商城节奏（12 项响应式双列） ----
+        speed_card = Card("拟人化与商城节奏", "experience", parent=self.body)
+        speed_hint = QFrame(speed_card)
+        speed_hint.setObjectName("infoBanner")
+        sh_lay = QHBoxLayout(speed_hint)
+        sh_lay.setContentsMargins(12, 8, 12, 8)
+        sh_lbl = QLabel("调整鼠标拟人化移动速度、随机扰动与商城二次购买等待节奏；宽屏自动双列展示。", speed_hint)
+        sh_lbl.setObjectName("infoBannerText")
+        sh_lbl.setWordWrap(True)
+        sh_lay.addWidget(sh_lbl, 1)
+        speed_card.body.addWidget(speed_hint)
+
         self.speed_fields = {}
+        speed_items = []
         for _loc, key, label, lo, hi in self.SPEED_FIELDS:
-            edit = QLineEdit(content)
+            edit = QLineEdit(speed_card)
             edit.setToolTip(f"{lo}～{hi}")
             self.speed_fields[key] = edit
-            form.addRow(label.partition("(")[0], number_with_unit(edit, self.SPEED_UNITS.get(key, "")))
-        self._section(form, "配置迁移", content)
-        migration_box = QWidget(content)
-        migration_layout = QVBoxLayout(migration_box)
-        migration_layout.setContentsMargins(0, 0, 0, 0)
-        migration_layout.setSpacing(T.SPACE_SM)
-        migration_buttons = QHBoxLayout()
-        migration_buttons.setContentsMargins(0, 0, 0, 0)
-        self.export_button = QPushButton("导出配置", migration_box)
-        self.import_button = QPushButton("导入配置", migration_box)
+            unit = self.SPEED_UNITS.get(key, "")
+            item = self._compact_speed_item(label.partition("(")[0], f"范围 {lo}～{hi}", number_with_unit(edit, unit))
+            speed_items.append(item)
+        self.speed_grid = _TwoColumnGrid(speed_items, speed_card)
+        speed_card.body.addWidget(self.speed_grid)
+        body_lay.addWidget(speed_card)
+
+        # ---- 卡片 4：配置包迁移 ----
+        bundle_card = Card("配置包迁移", "box", parent=self.body)
+        hint_banner = QFrame(bundle_card)
+        hint_banner.setObjectName("infoBanner")
+        hb_lay = QHBoxLayout(hint_banner)
+        hb_lay.setContentsMargins(12, 8, 12, 8)
+        hb_lbl = QLabel(
+            "配置包用于跨设备迁移所选分组的标定、任务设置、游戏窗口尺寸组及模板图片，永不包含本机路径与运行态；导入前会自动备份当前配置。",
+            hint_banner,
+        )
+        hb_lbl.setObjectName("infoBannerText")
+        hb_lbl.setWordWrap(True)
+        hb_lay.addWidget(hb_lbl, 1)
+        bundle_card.body.addWidget(hint_banner)
+
+        btn_host = QWidget(bundle_card)
+        btn_host.setObjectName("cleanHost")
+        btn_lay = FlowLayout(spacing=8)
+        btn_host.setLayout(btn_lay)
+        self.export_button = QPushButton("导出配置", btn_host)
+        self.import_button = QPushButton("导入配置", btn_host)
         self.export_button.clicked.connect(self.export_config)
         self.import_button.clicked.connect(self.import_config)
-        migration_buttons.addWidget(self.export_button)
-        migration_buttons.addWidget(self.import_button)
-        migration_buttons.addStretch()
-        migration_layout.addLayout(migration_buttons)
-        migration_hint = QLabel("导入前会自动备份当前配置。", migration_box)
-        T.set_role(migration_hint, "muted")
-        migration_hint.setWordWrap(True)
-        migration_layout.addWidget(migration_hint)
-        form.addRow("配置包", migration_box)
-        scroll.setWidget(content)
-        scroll.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(scroll, 1)
-        self.status = QLabel(self)
+        btn_lay.addWidget(self.export_button)
+        btn_lay.addWidget(self.import_button)
+        bundle_card.body.addWidget(field_row(
+            "配置包导出与导入", "导出时可按分组勾选；导入仅覆盖包含分组并自动创建回滚备份",
+            btn_host, with_divider=False,
+        ))
+        body_lay.addWidget(bundle_card)
+
+        body_lay.addStretch(1)
+
+        # ---- 固定底部操作栏 ----
+        self.footer = QFrame(self)
+        self.footer.setObjectName("settingsFooter")
+        footer_lay = QHBoxLayout(self.footer)
+        footer_lay.setContentsMargins(16, 10, 16, 10)
+        footer_lay.setSpacing(12)
+        self.status = QLabel("", self.footer)
+        self.status.setObjectName("fieldDesc")
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        self.save_button = QPushButton("保存设置", self)
+        footer_lay.addWidget(self.status, 1)
+        self.save_button = QPushButton("保存设置", self.footer)
         self.save_button.setFixedWidth(128)
         T.set_role(self.save_button, "primary")
         self.save_button.clicked.connect(self.save)
-        footer = QFormLayout(label_width=176)
-        footer.addRow(" ", self.save_button)
-        layout.addLayout(footer)
+        footer_lay.addWidget(self.save_button, 0)
+        root.addWidget(self.footer)
+
         self.refresh()
 
     @staticmethod
-    def _section(form, text, parent):
-        title = QLabel(text, parent)
-        T.set_role(title, "section")
-        title.setContentsMargins(0, 12, 0, 0)
-        form.addRow(title)
+    def _compact_speed_item(title: str, range_text: str, control: QWidget) -> QFrame:
+        return _SpeedItem(title, range_text, control)
 
     def refresh(self):
         cfg = cfg_mod.load_config()
@@ -210,6 +367,7 @@ class SettingsPage(QWidget):
                        else cfg_mod.DEFAULT_CONFIG["tasks"]["sniper"]["loop"])
             self.speed_fields[key].setText(str(src.get(key, default[key])))
         self.status.clear()
+        T.set_tone(self.status, "")
 
     @staticmethod
     def _number(edit, label, lo, hi, integer=False):
@@ -251,9 +409,11 @@ class SettingsPage(QWidget):
             cfg_mod.save_config(cfg)
         except (ValueError, OSError, cfg_mod.ConfigWriteRejected) as exc:
             self.status.setText(f"未保存：{exc}")
+            T.set_tone(self.status, "error")
             return False
         self.config_changed.emit(cfg)
         self.status.setText("设置已保存")
+        T.set_tone(self.status, "success")
         return True
 
     def set_interaction_locked(self, locked: bool):
@@ -282,6 +442,7 @@ class SettingsPage(QWidget):
             result = bundle_mod.export_bundle(dest, sections)
         except bundle_mod.BundleError as exc:
             self.status.setText(f"导出失败：{exc}")
+            T.set_tone(self.status, "error")
             QMessageBox.warning(self, "导出配置失败", str(exc))
             return False
         detail = [
@@ -302,12 +463,14 @@ class SettingsPage(QWidget):
             + (f"，缺 {len(result.missing_templates)} 张" if result.missing_templates else "")
             + "）"
         )
+        T.set_tone(self.status, "success")
         QMessageBox.information(self, "导出完成", "\n".join(detail))
         return True
 
     def import_config(self) -> bool:
         if self._interaction_locked:
             self.status.setText("任务或窗口操作进行中，请先停止后再导入配置。")
+            T.set_tone(self.status, "warning")
             return False
         src, _ = QFileDialog.getOpenFileName(self, "选择配置包", "", "配置包 (*.zip)")
         if not src:
@@ -316,6 +479,7 @@ class SettingsPage(QWidget):
             summary = bundle_mod.inspect_bundle(src)
         except bundle_mod.BundleError as exc:
             self.status.setText(f"无法导入：{exc}")
+            T.set_tone(self.status, "error")
             QMessageBox.warning(self, "配置包校验失败", str(exc))
             return False
 
@@ -349,6 +513,7 @@ class SettingsPage(QWidget):
             result = bundle_mod.import_bundle(src)
         except bundle_mod.BundleError as exc:
             self.status.setText(f"导入失败：{exc}")
+            T.set_tone(self.status, "error")
             QMessageBox.warning(self, "导入配置失败", str(exc))
             return False
 
@@ -367,6 +532,7 @@ class SettingsPage(QWidget):
         if result.live_tasks:
             done_lines.append(f"已保留实战状态的任务：{'、'.join(result.live_tasks)}。")
         self.status.setText(f"已导入配置包（备份：{result.backup_path.name}）")
+        T.set_tone(self.status, "success")
         QMessageBox.information(self, "导入完成", "\n".join(done_lines))
         return True
 

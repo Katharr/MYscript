@@ -159,7 +159,13 @@ class QtFieldControlTests(unittest.TestCase):
         for edit in page.speed_fields.values():
             self.assertLessEqual(edit.width(), 144)
         self.assertEqual(page.save_button.width(), 128)
-        self.assertEqual(page.save_button.mapTo(page, QPoint()).x(), page.threshold.mapTo(page, QPoint()).x())
+        self.assertTrue(page.footer.rect().contains(page.save_button.geometry()))
+        xs = {edit.mapTo(page.speed_grid, QPoint()).x() for edit in page.speed_fields.values()}
+        self.assertEqual(len(xs), 2)
+        items = list(page.speed_grid._items)
+        for i, first in enumerate(items):
+            for other in items[i + 1:]:
+                self.assertFalse(first.geometry().intersects(other.geometry()))
 
     def test_activity_unit_labels_keep_numeric_configuration_and_button_saves(self):
         with patch.object(C, "load_config", side_effect=lambda: copy.deepcopy(C.DEFAULT_CONFIG)), \

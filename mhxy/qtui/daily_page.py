@@ -217,6 +217,8 @@ class _DailyStepCard(QFrame):
         if self._root.direction() != direction:
             self._root.setDirection(direction)
             self._actions_spacer.setVisible(stacked)
+            self._root.invalidate()
+            self.updateGeometry()
 
     def set_order_bounds(self, is_first: bool, is_last: bool):
         self._is_first = is_first

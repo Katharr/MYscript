@@ -70,28 +70,52 @@ class QtReadabilityTests(unittest.TestCase):
 
     def test_narrow_task_pages_keep_text_and_actions_accessible(self):
         window = self.window()
-        for key in ("dungeon", "daily", "freeclick", "sniper", "treasure_map", "general"):
-            with self.subTest(page=key):
-                window.show_page(key)
-                self.app.processEvents()
-                page = window.pages[key]
-                self.assertEqual(window.width(), 800)
-                self.assertEqual(window.height(), 640)
-                if getattr(page, "USE_V4_CARDS", False):
-                    self.assertFalse(page.start_button.isVisible())
-                    self.assertFalse(page.stop_button.isVisible())
+        all_keys = (
+            "daily", "treasure_map", "escort", "secret_realm",
+            "dungeon", "sniper", "experience", "freeclick", "general",
+            "role_window", "calibration", "settings", "about",
+        )
+        previous_page = None
+        for size in ((1380, 820), (800, 640)):
+            window.resize(*size)
+            for key in all_keys:
+                with self.subTest(size=size, page=key):
+                    window.show_page(key)
+                    for _ in range(6):
+                        self.app.processEvents()
+                    page = window.pages[key]
+                    self.assertEqual(window.width(), size[0])
+                    self.assertEqual(window.height(), size[1])
+                    if previous_page is not None and previous_page is not page:
+                        self.assertFalse(previous_page.isVisible())
+                    visible_stack_pages = [
+                        window.stack.widget(i)
+                        for i in range(window.stack.count())
+                        if window.stack.widget(i).isVisible()
+                    ]
+                    self.assertEqual(visible_stack_pages, [page])
+                    previous_page = page
+
                     self.assertTrue(window.cmd_bar.isVisible())
                     self.assertTrue(window.rect().contains(window.cmd_bar.geometry()))
-                    self.assertTrue(window.cmd_bar.rect().contains(window.cmd_action_btn.geometry()))
-                else:
-                    self.assertTrue(page.rect().contains(page.stop_button.geometry()))
-                    self.assertTrue(page.rect().contains(page.start_button.geometry()))
-                for control in page.findChildren(QWidget):
-                    if (not isinstance(control, (QCheckBox, QComboBox, QLineEdit))
-                            or not control.isVisible() or control.objectName() == "qt_spinbox_lineedit"):
-                        continue
-                    self.assertGreaterEqual(control.height(), control.fontMetrics().height() + 6)
-                self.assertLessEqual(page.body.width(), page.body_scroll.viewport().width())
+                    self.assertTrue(window.cmd_bar.rect().contains(window.log_button.geometry()))
+                    if key in window.RUNNABLE_KEYS:
+                        if getattr(page, "USE_V4_CARDS", False):
+                            self.assertFalse(page.start_button.isVisible())
+                            self.assertFalse(page.stop_button.isVisible())
+                            self.assertTrue(window.cmd_bar.rect().contains(window.cmd_action_btn.geometry()))
+                        else:
+                            self.assertTrue(page.rect().contains(page.stop_button.geometry()))
+                            self.assertTrue(page.rect().contains(page.start_button.geometry()))
+                    for control in page.findChildren(QWidget):
+                        if (not isinstance(control, (QCheckBox, QComboBox, QLineEdit))
+                                or not control.isVisible() or control.objectName() == "qt_spinbox_lineedit"):
+                            continue
+                        self.assertGreaterEqual(control.height(), control.fontMetrics().height() + 6)
+                    if hasattr(page, "body_scroll"):
+                        scroll_body = page.body_scroll.widget()
+                        self.assertLessEqual(scroll_body.width(), page.body_scroll.viewport().width())
+        window.resize(800, 640)
         window.show_page("dungeon")
         page = window.pages["dungeon"]
         self.app.processEvents()
@@ -105,6 +129,38 @@ class QtReadabilityTests(unittest.TestCase):
             page.body_scroll.viewport(), page.readiness_table.rect().bottomLeft()
         ).y()
         self.assertLessEqual(bottom, page.body_scroll.viewport().height())
+
+    def test_multi_scale_and_dual_theme_infrastructure_pages_have_no_overflow(self):
+        window = self.window()
+        for scale_name, work_rect in (
+            ("100%", QRect(0, 0, 1380, 820)),
+            ("125%", QRect(0, 0, 1104, 656)),
+            ("150%", QRect(0, 0, 960, 540)),
+            ("200%", QRect(0, 0, 800, 480)),
+        ):
+            screen = Mock()
+            screen.availableGeometry.return_value = work_rect
+            window._fit_work_area(screen)
+            for appearance in ("light", "dark"):
+                T.apply_theme(self.app, appearance)
+                for key in ("role_window", "calibration", "settings", "about", "daily", "dungeon"):
+                    with self.subTest(scale=scale_name, theme=appearance, page=key):
+                        window.show_page(key)
+                        for _ in range(3):
+                            self.app.processEvents()
+                        self.assertLessEqual(window.width(), work_rect.width())
+                        self.assertLessEqual(window.height(), work_rect.height())
+                        self.assertTrue(window.rect().contains(window.cmd_bar.geometry()))
+                        self.assertTrue(window.cmd_bar.rect().contains(window.log_button.geometry()))
+                        page = window.pages[key]
+                        if hasattr(page, "body_scroll"):
+                            self.assertLessEqual(
+                                page.body_scroll.widget().width(),
+                                page.body_scroll.viewport().width(),
+                            )
+                        if key == "settings":
+                            self.assertTrue(page.footer.isVisible())
+                            self.assertTrue(page.footer.rect().contains(page.save_button.geometry()))
 
     def test_short_form_labels_do_not_wrap_into_narrow_fragments(self):
         window = self.window()

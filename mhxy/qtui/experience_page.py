@@ -39,9 +39,7 @@ class ExperiencePage(_ConfigTaskPage):
         for key, unit in CURRENCY.items():
             wrap = QWidget(policy_card)
             wrap.setObjectName("cleanHost")
-            row_lay = QHBoxLayout(wrap)
-            row_lay.setContentsMargins(0, 0, 0, 0)
-            row_lay.setSpacing(6)
+            row_lay = FlowLayout(wrap, spacing=6)
             value = SpinBox(wrap)
             value.setRange(0, 999_999_999)
             value.setSingleStep(steps.get(key, 1))

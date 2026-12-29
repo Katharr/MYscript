@@ -1319,6 +1319,460 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.assertTrue(page.bag_mode_seg.isEnabled())
         self.assertEqual(page.bag_mode_seg._state_key[1], True)
 
+    def test_role_window_v4_cards_size_table_launcher_size_and_profiles(self):
+        from PySide6.QtWidgets import QCheckBox, QLabel
+        from mhxy.core import calib_profiles as calib
+        from mhxy.qtui.role_strip import WindowState
+        from mhxy.qtui.widgets import CheckTable, ToggleSwitch
+
+        pid = calib.get_or_create(self.cfg, [1600, 1200])
+        calib.set_active(self.cfg, pid)
+        w = self.window
+        w._config_changed(copy.deepcopy(self.cfg))
+        w._apply_windows([
+            WindowState(101, "测试甲", "ready", False, (1600, 1200)),
+            WindowState(102, "测试乙", "ready", False, (1200, 900)),
+            WindowState(103, "测试丙", "failed", False, None),
+        ], "")
+        if 101 not in w.selection.selected:
+            w._toggle_window(101)
+        w.show_page("role_window")
+        page = w.role_page
+        self.app.processEvents()
+
+        # 页面采用 v4page 语义角色且移除旧 22px 重复大标题
+        self.assertEqual(page.property("role"), "v4page")
+        self.assertEqual(page.body_scroll.widget().objectName(), "v4PageBody")
+        self.assertEqual(
+            [lbl for lbl in page.findChildren(QLabel) if lbl.property("role") == "heading"],
+            [],
+        )
+
+        # 游戏窗口尺寸组卡片与 CheckTable 分辨率一致性对比表，且无任何 QCheckBox
+        panel = page.size_panel
+        self.assertEqual(panel.objectName(), "protoCard")
+        self.assertIsInstance(panel.size_table, CheckTable)
+        self.assertEqual(panel.size_table.objectName(), "checkTable")
+        self.assertEqual(panel.findChildren(QCheckBox), [])
+        self.assertEqual(panel.size_table.rowCount(), 3)
+        self.assertTrue(panel.row_labels[101][0].text().startswith("● "))
+        self.assertEqual(panel.row_labels[101][2].text(), "一致")
+        self.assertEqual(panel.row_labels[101][2].property("badgeTone"), "ok")
+        self.assertEqual(panel.row_labels[102][2].text(), "不一致")
+        self.assertEqual(panel.row_labels[102][2].property("badgeTone"), "warn")
+        self.assertEqual(panel.row_labels[103][2].text(), "检测失败")
+        self.assertEqual(panel.row_labels[103][2].property("badgeTone"), "err")
+
+        # 启动登录独立卡片：启动器标定尺寸展示与快捷标定入口
+        self.assertEqual(page.launch_section.objectName(), "protoCard")
+        page.launch_section.set_expanded(True)
+        self.app.processEvents()
+        self.assertEqual(page.launcher_size_badge.text(), "未标定")
+        self.assertEqual(page.launcher_size_badge.property("badgeTone"), "neutral")
+        updated = copy.deepcopy(self.cfg)
+        updated["tasks"]["launch_login"]["launcher_size"] = [1280, 720]
+        page.sync_config(updated)
+        self.assertEqual(page.launcher_size_badge.text(), "1280×720")
+        self.assertEqual(page.launcher_size_badge.property("badgeTone"), "ok")
+
+        # 快捷「标定启动器」按钮打开 CalibrationDialog(page, "launch_login")
+        from mhxy.qtui import calibration_dialog as cd
+
+        def fake_exec(dialog):
+            self.assertEqual(dialog.task_name, "launch_login")
+            self.assertTrue(w._window_editor_open())
+            new_cfg = copy.deepcopy(self.cfg)
+            new_cfg["tasks"]["launch_login"]["launcher_size"] = [1024, 576]
+            dialog.config_changed.emit(new_cfg)
+            return 0
+
+        with patch.object(cd.CalibrationDialog, "exec", fake_exec):
+            page.calibrate_launcher_button.click()
+        self.assertEqual(page.launcher_size_badge.text(), "1024×576")
+        self.assertFalse(w._window_editor_open())
+
+        # 启动登录模式 ToggleSwitch 与胶囊联动、保存失败回滚
+        self.assertIsInstance(page.live, ToggleSwitch)
+        self.assertFalse(page.live.isChecked())
+        self.assertEqual(page.launch_mode_badge.property("badgeTone"), "warn")
+        page.live.click()
+        self.assertFalse(self.cfg["tasks"]["launch_login"]["dry_run"])
+        self.assertEqual(page.launch_mode_badge.property("badgeTone"), "ok")
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            page.live.click()
+        self.assertTrue(page.live.isChecked())
+        self.assertEqual(page.launch_mode_badge.property("badgeTone"), "ok")
+
+        # 批量登录档案新增/启用/删除，重建时旧控件同步隐藏并摘除父级（无残影）
+        with patch("mhxy.qtui.role_window_page.QInputDialog.getText", return_value=("档案甲", True)):
+            page.add_profile()
+        self.assertEqual(len(self.cfg["account_launch"]["profiles"]), 1)
+        old_row = page.profile_rows.itemAt(0).widget()
+        page.render_profiles()
+        self.assertFalse(old_row.isVisible())
+        self.assertIsNone(old_row.parent())
+        pid_prof = self.cfg["account_launch"]["profiles"][0]["id"]
+        page.set_profile_enabled(pid_prof, False)
+        self.assertFalse(self.cfg["account_launch"]["profiles"][0]["enabled"])
+        page.delete_profile(pid_prof)
+        self.assertEqual(self.cfg["account_launch"]["profiles"], [])
+
+        # 交互锁定期间禁用所有编辑控件与启动器标定按钮
+        page.set_interaction_locked(True)
+        for widget in (
+            page.path, page.browse_button, page.detect_button,
+            page.calibrate_launcher_button, page.live, page.add_button, page.profile_body,
+        ):
+            self.assertFalse(widget.isEnabled())
+        page.set_interaction_locked(False)
+
+    def test_calibration_v4_cards_common_overview_override_table_and_jump(self):
+        from mhxy.core import calib_profiles as calib, calibration
+        from mhxy.qtui.widgets import Card, CheckTable
+
+        pid_common = calib.get_or_create(self.cfg, [1200, 900])
+        pid_local = calib.get_or_create(self.cfg, [1600, 1200])
+        calib.set_active(self.cfg, pid_local)
+        calibration.set_item(self.cfg, "common", "regions", "scene", [10, 20, 100, 200], pid_common)
+        calibration.set_item(self.cfg, "escort", "regions", "scene", None, pid_local)
+
+        w = self.window
+        w._config_changed(copy.deepcopy(self.cfg))
+        w.show_page("calibration")
+        page = w.pages["calibration"]
+        self.app.processEvents()
+
+        # UI 4.0 卡片化：无 profile_buttons，包含两张 Card
+        self.assertEqual(page.property("role"), "v4page")
+        self.assertFalse(hasattr(page, "profile_buttons"))
+        cards = page.findChildren(Card)
+        self.assertEqual(len(cards), 2)
+        self.assertIn("1600×1200", page.profile_note.text())
+
+        # 通用标定表列出全部 8 项通用资产
+        expected_common_count = (
+            len(calibration.COMMON_CALIBRATION.get("regions", ()))
+            + len(calibration.COMMON_CALIBRATION.get("templates", ()))
+        )
+        self.assertIsInstance(page.common_table, CheckTable)
+        self.assertEqual(page.common_table.rowCount(), expected_common_count)
+
+        # 切换任务到运镖，核对专属覆盖（整窗检测）与尺寸归属展示
+        page.tasks.setCurrentIndex(page.tasks.findData("escort"))
+        self.app.processEvents()
+        self.assertIsInstance(page.task_table, CheckTable)
+        self.assertGreater(page.task_table.rowCount(), 0)
+        scene_row = next(
+            r for r in range(page.task_table.rowCount())
+            if page.task_table.item(r, 0).text() == "主识别区"
+        )
+        src_badge = page.task_table.cellWidget(scene_row, 1).layout().itemAt(0).widget()
+        st_badge = page.task_table.cellWidget(scene_row, 2).layout().itemAt(0).widget()
+        self.assertEqual(src_badge.text(), "专属标定")
+        self.assertEqual(st_badge.text(), "整窗检测")
+        self.assertIn("1600×1200", page.task_table.item(scene_row, 3).text())
+
+        # 点击「通用标定」与「打开标定」调用 CalibrationDialog
+        from mhxy.qtui import calibration_dialog as cd
+        with patch("mhxy.qtui.calibration_page.CalibrationDialog", wraps=cd.CalibrationDialog) as factory, \
+             patch.object(cd.CalibrationDialog, "exec", return_value=0):
+            page.common_button.click()
+            self.assertEqual(factory.call_args.args[1], "common")
+            page.open_button.click()
+            self.assertEqual(factory.call_args.args[1], "escort")
+
+        # 「管理窗口尺寸」跳转到 role_window 页
+        page.manage_sizes_button.click()
+        self.assertEqual(w.current_page, "role_window")
+
+    def test_settings_and_about_v4_cards_two_column_grid_bundle_and_footer(self):
+        from mhxy.qtui.settings_page import ExportSectionsDialog
+        from mhxy.qtui.widgets import Card
+
+        w = self.window
+        w.resize(1380, 820)
+        w.show_page("settings")
+        page = w.pages["settings"]
+        self.app.processEvents()
+
+        # 4 张标准 Card，12 项 speed_fields 全部就位
+        self.assertEqual(page.property("role"), "v4page")
+        cards = page.findChildren(Card)
+        self.assertEqual(len(cards), 4)
+        self.assertEqual(len(page.speed_fields), 12)
+        self.assertEqual(page.save_button.width(), 128)
+        self.assertEqual(page.footer.objectName(), "settingsFooter")
+        self.assertTrue(page.footer.isVisible())
+        self.assertTrue(page.save_button.isVisible())
+
+        # 宽屏下 12 项拟人化与商城节奏参数呈双列排布且无重叠
+        xs = {edit.mapTo(page.speed_grid, edit.rect().topLeft()).x() for edit in page.speed_fields.values()}
+        self.assertEqual(len(xs), 2)
+        items = list(page.speed_grid._items)
+        for i, a in enumerate(items):
+            for b in items[i + 1:]:
+                self.assertFalse(a.geometry().intersects(b.geometry()))
+
+        # 窄窗下自动折为单列且无横向溢出
+        w.resize(800, 640)
+        for _ in range(6):
+            self.app.processEvents()
+        narrow_xs = {edit.mapTo(page.speed_grid, edit.rect().topLeft()).x() for edit in page.speed_fields.values()}
+        self.assertEqual(len(narrow_xs), 1)
+        self.assertLessEqual(page.body.width(), page.body_scroll.viewport().width())
+
+        # 保存成功/校验失败/保存异常语义色调反馈
+        self.assertTrue(page.save())
+        self.assertEqual(page.status.property("tone"), "success")
+        page.threshold.setText("bad")
+        self.assertFalse(page.save())
+        self.assertEqual(page.status.property("tone"), "error")
+        page.refresh()
+
+        # 配置包分组导出弹窗与锁定时禁用导入
+        dlg = ExportSectionsDialog(page)
+        self.addCleanup(dlg.deleteLater)
+        self.assertTrue(dlg.export_button.isEnabled())
+        self.assertGreaterEqual(len(dlg.findChildren(type(dlg.checkboxes[next(iter(dlg.checkboxes))]))), 1)
+        page.set_interaction_locked(True)
+        self.assertFalse(page.import_button.isEnabled())
+        page.set_interaction_locked(False)
+        self.assertTrue(page.import_button.isEnabled())
+
+        # 关于页：3 张说明卡片并保留 description
+        w.show_page("about")
+        about = w.pages["about"]
+        self.app.processEvents()
+        self.assertEqual(about.property("role"), "v4page")
+        self.assertEqual(len(about.findChildren(Card)), 3)
+        self.assertIn("梦幻小助手", about.description.text())
+
+
+class UiV4WorkspaceBehaviorTests(unittest.TestCase):
+    """自历史 test_qt_ui_v3.py 升级并入的工作台交互与安全契约回归。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = get_application(["ui-v4-workspace-tests", "-platform", "offscreen"])
+
+    def setUp(self):
+        from mhxy.qtui.window import MainWindow
+
+        self.temp = tempfile.TemporaryDirectory(prefix="mhxy_ui_v4_ws_")
+        self.addCleanup(self.temp.cleanup)
+        self.cfg = copy.deepcopy(C.DEFAULT_CONFIG)
+        for target, options in (
+            ("mhxy.core.config.load_config", dict(side_effect=lambda: copy.deepcopy(self.cfg))),
+            ("mhxy.core.config.save_config", dict(side_effect=lambda cfg: self.cfg.update(copy.deepcopy(cfg)))),
+            ("mhxy.qtui.window.scan_windows", dict(return_value=[])),
+        ):
+            p = patch(target, **options)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(T.apply_theme, self.app, "light")
+        self.window = MainWindow(QSettings(str(Path(self.temp.name) / "ui.ini"), QSettings.Format.IniFormat))
+        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.close)
+        self.window.show()
+        self.app.processEvents()
+
+    def test_task_nav_selects_matching_page_with_keyboard_and_preserves_parameters(self):
+        self.window.show_page("tasks")
+        self.assertEqual(self.window.current_page, "treasure_map")
+        original = self.window.stack.currentWidget()
+        original.skip_collect.click()
+        self.assertTrue(original.skip_collect.isChecked())
+        escort_item = self.window.task_nav_items["escort"]
+        escort_item.setFocus()
+        QTest.keyClick(escort_item, Qt.Key.Key_Return)
+        self.assertEqual(self.window.current_page, "escort")
+        self.assertEqual(self.window.stack.currentWidget().start_button.text(), "开始运镖")
+        exp_item = self.window.task_nav_items["experience"]
+        exp_item.click()
+        self.assertEqual(self.window.current_page, "experience")
+        self.assertEqual(self.window.stack.currentWidget().start_button.text(), "开始经验链")
+        self.window.task_nav_items["sniper"].click()
+        self.assertEqual(self.window.current_page, "sniper")
+        self.window.task_nav_items["treasure_map"].click()
+        self.assertIs(self.window.stack.currentWidget(), original)
+        self.assertTrue(original.skip_collect.isChecked())
+        self.assertTrue(self.window.task_nav_items["treasure_map"].isChecked())
+
+    def test_experience_limits_are_independent_and_persistent(self):
+        from mhxy.qtui.experience_page import ExperiencePage
+
+        original = copy.deepcopy(self.cfg["tasks"]["freeclick"])
+        self.window.show_page("experience")
+        page = self.window.stack.currentWidget()
+        self.assertIsInstance(page, ExperiencePage)
+        gold, gold_unlimited = page.limits["gold"]
+        silver, silver_unlimited = page.limits["silver"]
+        self.assertTrue(page.is_dry_run())
+        self.assertTrue(self.window.cmd_mode_seg._is_dry)
+        self.assertFalse(page.auto_afk.isChecked())
+        self.assertFalse(page.timeout_buy.isChecked())
+        page.auto_afk.click()
+        self.assertTrue(self.cfg["tasks"]["experience"]["auto_afk"])
+        page.timeout_buy.click()
+        self.assertTrue(self.cfg["tasks"]["experience"]["timeout_buy"])
+        page.refresh_config()
+        self.assertTrue(page.auto_afk.isChecked())
+        self.assertTrue(page.timeout_buy.isChecked())
+        self.assertTrue(silver_unlimited.isChecked())
+        self.assertFalse(silver.isEnabled())
+        self.assertEqual(gold.value(), 0)
+        gold.setValue(118)
+        gold.editingFinished.emit()
+        silver_unlimited.click()
+        silver.setValue(15000)
+        silver.editingFinished.emit()
+        self.assertEqual(self.cfg["tasks"]["experience"]["gold_limit"], 118)
+        self.assertEqual(self.cfg["tasks"]["experience"]["silver_limit"], 15000)
+        gold_unlimited.click()
+        self.assertIsNone(self.cfg["tasks"]["experience"]["gold_limit"])
+        self.assertEqual(self.cfg["tasks"]["freeclick"], original)
+
+    def test_running_and_stopping_lock_task_rail_and_keep_stop_reachable(self):
+        self.window.show_page("escort")
+        page = self.window.pages["escort"]
+        page._start_pending = True
+        self.window._update_strip()
+        self.assertFalse(self.window.task_nav_items["sniper"].isEnabled())
+        self.assertTrue(self.window.cmd_action_btn.isVisible())
+        self.assertTrue(self.window.cmd_action_btn.isEnabled())
+        self.window.show_page("sniper")
+        self.assertEqual(self.window.current_page, "escort")
+        page._start_pending = False
+        self.window._update_strip()
+        self.assertTrue(self.window.task_nav_items["sniper"].isEnabled())
+
+    def test_toolbar_stays_above_log_overlay_and_role_strip_spans_workspace(self):
+        self.window.resize(800, 640)
+        self.window.show_page("escort")
+        self.window.log_button.click()
+        self.app.processEvents()
+        self.assertTrue(self.window.log_workspace.overlay_open)
+        for button in (self.window.window_tools.wake_button, self.window.window_tools.close_button,
+                       self.window.log_button):
+            self.assertTrue(button.isVisible())
+            point = button.mapTo(self.window, button.rect().center())
+            self.assertIs(self.window.childAt(point), button)
+        self.assertEqual(self.window.log_panel.mapTo(self.window, QPoint()).y(), 0)
+        self.assertFalse(self.window.log_panel.toggle_button.isVisible())
+        self.assertTrue(self.window.fleet_rail.isAncestorOf(self.window.role_strip))
+        QTest.keyClick(self.window.log_panel.text_edit, Qt.Key.Key_Escape)
+        self.app.processEvents()
+        self.assertFalse(self.window.log_workspace.overlay_open)
+
+    def test_general_tools_start_original_tasks_and_open_inventory_editor(self):
+        self.window.show_page("general")
+        page = self.window.pages["general"]
+        for button, task in ((page.team_button, "dungeon"), (page.disband_button, "disband"),
+                             (page.organize_button, "organize_bag")):
+            with patch("mhxy.qtui.task_page.TaskPage.toggle_run") as start:
+                button.click()
+                start.assert_called_once()
+                self.assertEqual(page.tool_task, task)
+        with patch("mhxy.qtui.inventory_panel.InventoryItemsDialog") as dialog:
+            page.items_button.click()
+            dialog.return_value.exec.assert_called_once()
+
+    def test_tool_runner_and_mode_summary_match_during_run_and_after_failure(self):
+        from mhxy.qtui.role_strip import WindowState
+
+        self.window._apply_windows([WindowState(101, "测试甲", "ready"), WindowState(102, "测试乙", "ready")], "")
+        self.window.select_all_button.click()
+        self.window.show_page("general")
+        page = self.window.pages["general"]
+        with patch.object(page.runtime, "start", return_value=(True, [])), \
+             patch.object(page.runtime, "is_running", return_value=True) as running:
+            page.team_button.click()
+            self.assertEqual(page.runner.task.name, "dungeon")
+            self.assertEqual(page.mode_label.text(), "实战")
+            self.window._update_strip()
+            self.assertTrue(self.window.cmd_action_btn.isVisible())
+            self.assertIn("停止", self.window.cmd_action_btn.text())
+            self.window.log_workspace.open_log()
+            self.assertTrue(self.window.log_stop_button.isVisible())
+            self.assertTrue(self.window.log_stop_button.isEnabled())
+            point = self.window.log_stop_button.mapTo(self.window, self.window.log_stop_button.rect().center())
+            self.assertIs(self.window.childAt(point), self.window.log_stop_button)
+            for _ in range(100):
+                if not page._start_pending:
+                    break
+                QTest.qWait(10)
+            self.assertFalse(page._start_pending)
+            running.return_value = False
+            page.runner.outcome = "failed"
+            self.window._pump_task_logs()
+            self.assertEqual(page.mode_label.text(), "演练")
+            self.assertEqual(page.start_button.text(), "整理背包")
+
+    def test_daily_dungeon_mode_uses_same_fallback_as_runner_and_can_roll_back(self):
+        self.cfg["tasks"]["dungeon"]["selected"] = "removed_dungeon"
+        self.window.show_page("daily")
+        page = self.window.pages["daily"]
+        card = page.step_card_map["dungeon"]
+        card.mode_seg.btn_live.click()
+        self.assertFalse(C.task_config(self.cfg, "taohaiqu")["dry_run"])
+        self.assertNotIn("removed_dungeon", self.cfg["tasks"])
+        with patch.object(C, "save_config", side_effect=OSError("模拟保存失败")):
+            card.mode_seg.btn_dry.click()
+        self.assertFalse(C.task_config(self.cfg, "taohaiqu")["dry_run"])
+        self.assertFalse(card.mode_seg._is_dry)
+        self.assertIn("保存失败", page.summary_label.text())
+
+    def test_legacy_dark_config_does_not_override_default_light_baseline(self):
+        from mhxy.qtui.window import MainWindow
+
+        self.cfg["appearance"] = "dark"
+        other = MainWindow(QSettings(str(Path(self.temp.name) / "legacy.ini"), QSettings.Format.IniFormat))
+        try:
+            self.assertEqual(self.app.property("appearance"), "light")
+            other._config_changed(copy.deepcopy(self.cfg))
+            self.assertEqual(self.app.property("appearance"), "light")
+            self.assertEqual(self.cfg["appearance"], "dark")
+            other.show_page("settings")
+            self.assertEqual(other.pages["settings"].appearance.currentData(), "light")
+        finally:
+            other.close()
+            other.deleteLater()
+
+    def test_daily_inline_mode_and_configuration_actions_use_clicked_row(self):
+        self.window.show_page("daily")
+        page = self.window.pages["daily"]
+        self.app.processEvents()
+        card = page.step_cards[0]
+        name = card.task_key
+        card.mode_seg.btn_live.click()
+        self.assertFalse(C.task_config(self.cfg, name)["dry_run"])
+        card.configure_button.click()
+        self.assertEqual(self.window.current_page, name)
+
+    def test_explicit_theme_choice_after_upgrade_survives_restart(self):
+        from mhxy.qtui.window import MainWindow
+
+        self.window.show_page("settings")
+        settings = self.window.pages["settings"]
+        settings.appearance.setCurrentIndex(settings.appearance.findData("dark"))
+        self.assertTrue(settings.save())
+        self.assertEqual(self.app.property("appearance"), "dark")
+        other = MainWindow(self.window._settings)
+        try:
+            self.assertEqual(self.app.property("appearance"), "dark")
+        finally:
+            other.close()
+            other.deleteLater()
+
+    def test_inline_mode_toggles_actual_configuration_while_summary_is_pending(self):
+        self.cfg["tasks"]["escort"]["dry_run"] = False
+        self.window.show_page("daily")
+        page = self.window.pages["daily"]
+        page._summary_rows.clear()
+        card = page.step_card_map["escort"]
+        card.mode_seg.btn_dry.click()
+        self.assertTrue(C.task_config(self.cfg, "escort")["dry_run"])
+
 
 if __name__ == "__main__":
     unittest.main()
