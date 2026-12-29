@@ -64,6 +64,11 @@ class UiV4ThemeAndWidgetsTests(unittest.TestCase):
             for fg in ("TEXT", "TEXT_DIM", "SUCCESS", "WARNING", "ERROR"):
                 for bg in ("SURFACE", "INPUT"):
                     self.assertGreaterEqual(_contrast(pal[fg], pal[bg]), 4.5, (name, fg, bg))
+            for fg in ("WARN_SOLID", "OK_SOLID", "ERR_SOLID"):
+                self.assertGreaterEqual(_contrast("#FFFFFF", pal[fg]), 4.5, (name, fg))
+            for bg in ("BG_CARD", "BG_RAIL", "BG_SUB", "BG_CHIP"):
+                self.assertGreaterEqual(_contrast(pal["TEXT_SUBTLE"], pal[bg]), 4.5, (name, "TEXT_SUBTLE", bg))
+            self.assertGreaterEqual(_contrast(pal["DISABLED"], pal["DISABLED_BG"]), 4.5, (name, "DISABLED"))
             self.assertGreaterEqual(_contrast(pal["ON_ACCENT"], pal["ACCENT"]), 4.5, name)
             self.assertGreaterEqual(_contrast(pal["ACCENT"], pal["SURFACE"]), 3.0, name)
         T.apply_theme(self.app, "dark")
@@ -194,6 +199,10 @@ class UiV4RoleFleetAndWindowToolsTests(unittest.TestCase):
         self.assertEqual(c1.size_label.text(), "1024×768")
         self.assertEqual(c2.size_label.text(), "960×720 !")
         self.assertIn("不一致", c2.size_label.toolTip())
+        self.assertIn("不一致", c2.size_label.accessibleName())
+        self.assertEqual(c1.dot.accessibleName(), "可用")
+        self.assertEqual(c2.dot.accessibleName(), "身份未确认")
+        self.assertIn("身份未确认", c2.accessibleName())
 
         # 互斥队长按钮：已选队长显示“★ 队长”且不可取消
         self.assertIn("队长", c1.captain.text())
@@ -395,6 +404,45 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(w.log_panel.isVisible())
         self.assertTrue(w.log_button.hasFocus())
+
+    def test_dungeon_lazy_mode_and_general_unselected_status_are_accurate(self):
+        from mhxy.qtui.role_strip import WindowState
+
+        # 尚未打开刷副本页时，选中副本若为实战，任务列表应正确反映实战
+        self.cfg["tasks"]["dungeon"]["selected"] = "taohaiqu"
+        C.set_task_config(self.cfg, "taohaiqu", {"dry_run": False})
+        w = self.window
+        w.cfg = copy.deepcopy(self.cfg)
+        w._apply_windows([WindowState(101, "测试甲", "ready")], "")
+        w.select_all_button.click()
+        w._update_strip()
+        self.assertNotIn("dungeon", w.pages)
+        self.assertIn("实战", w.task_nav_items["dungeon"].sub_lbl.text())
+
+        # 未选角色时，“队伍与背包”任务行与顶栏均应报“未选角色”
+        w.clear_selection_button.click()
+        self.assertEqual(w.task_nav_items["general"].sub_lbl.text(), "未选角色")
+
+        # 选中角色后切到“队伍与背包”，顶栏主按钮明确标识控制整理背包
+        w.select_all_button.click()
+        w.show_page("general")
+        self.app.processEvents()
+        self.assertIn("整理背包", w.cmd_action_btn.text())
+
+    def test_set_dry_run_rolls_back_checkbox_on_save_failure(self):
+        from mhxy.qtui.role_strip import WindowState
+
+        w = self.window
+        w._apply_windows([WindowState(101, "测试甲", "ready")], "")
+        w.select_all_button.click()
+        w.show_page("treasure_map")
+        page = w.pages["treasure_map"]
+        self.assertFalse(page.live_mode.isChecked())
+        with patch("mhxy.core.config.save_config", side_effect=OSError("模拟磁盘只读")):
+            page.set_dry_run(False)
+        self.assertFalse(page.live_mode.isChecked())
+        self.assertTrue(page.is_dry_run())
+        self.assertEqual(page.mode_label.text(), "演练")
 
 
 if __name__ == "__main__":

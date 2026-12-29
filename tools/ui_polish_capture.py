@@ -53,7 +53,7 @@ def captures():
     for phase in ('running','stopping'):
         if phase == 'stopping': page.runner.stop_event.set()
         page._set_status(phase); w._update_strip(); app.processEvents()
-        assert not w.task_tabs.isEnabled()
+        assert not w.task_nav_items['sniper'].isEnabled()
         assert w.log_stop_button.isEnabled()
         assert w.childAt(w.log_stop_button.mapTo(w,w.log_stop_button.rect().center())) is w.log_stop_button
         w.grab().save(str(out/f'800-{phase}.png'))

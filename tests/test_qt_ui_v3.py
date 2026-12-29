@@ -112,8 +112,8 @@ class WorkspaceV3Tests(unittest.TestCase):
         for button in (self.window.window_tools.wake_button, self.window.window_tools.close_button,
                        self.window.log_button):
             self.assertTrue(button.isVisible())
-        point = self.window.log_button.mapTo(self.window, self.window.log_button.rect().center())
-        self.assertIs(self.window.childAt(point), self.window.log_button)
+            point = button.mapTo(self.window, button.rect().center())
+            self.assertIs(self.window.childAt(point), button)
         self.assertEqual(self.window.log_panel.mapTo(self.window, QPoint()).y(), 0)
         self.assertFalse(self.window.log_panel.toggle_button.isVisible())
         self.assertTrue(self.window.fleet_rail.isAncestorOf(self.window.role_strip))

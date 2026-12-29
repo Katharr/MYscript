@@ -63,17 +63,17 @@ PALETTES = {
         BG="#EEF2F6", SIDEBAR="#F8FAFC", SURFACE="#FFFFFF", INPUT="#FFFFFF",
         BORDER="#CBD5E1", DIVIDER="#E2E8F0", TEXT="#0F172A", TEXT_DIM="#475569",
         ACCENT="#2563EB", ON_ACCENT="#FFFFFF", BUTTON_HOVER="#EFF4FA",
-        SELECTION="#E8F0FE", DISABLED="#64748B", DISABLED_BG="#F1F5F9",
+        SELECTION="#E8F0FE", DISABLED="#475569", DISABLED_BG="#F1F5F9",
         SUCCESS="#047857", WARNING="#B45309", ERROR="#B91C1C",
         AUX_SURFACE="#F3F6FA", ROLE_SELECTED="#F5F9FF", ROLE_BORDER="#2563EB",
         # UI 4.0 语义扩展令牌
         BG_APP="#EEF2F6", BG_RAIL="#F8FAFC", BG_SUB="#F3F6FA",
         BG_CARD="#FFFFFF", BG_CHIP="#F1F5F9", BG_HOVER="#EFF4FA",
-        BORDER_HOVER="#94A3B8", TEXT_SUBTLE="#64748B",
+        BORDER_HOVER="#94A3B8", TEXT_SUBTLE="#475569",
         ACCENT_HOVER="#1D4ED8", ACCENT_SOFT="#EFF6FF", ACCENT_BORDER="#BFDBFE",
-        OK_BG="#ECFDF5", OK_FG="#047857", OK_BD="#A7F3D0", OK_DOT="#10B981", OK_SOLID="#059669",
-        WARN_BG="#FFFBEB", WARN_FG="#B45309", WARN_BD="#FDE68A", WARN_DOT="#F59E0B", WARN_SOLID="#D97706",
-        ERR_BG="#FEF2F2", ERR_FG="#B91C1C", ERR_BD="#FECACA", ERR_DOT="#EF4444", ERR_SOLID="#DC2626",
+        OK_BG="#ECFDF5", OK_FG="#047857", OK_BD="#A7F3D0", OK_DOT="#10B981", OK_SOLID="#047857",
+        WARN_BG="#FFFBEB", WARN_FG="#B45309", WARN_BD="#FDE68A", WARN_DOT="#F59E0B", WARN_SOLID="#B45309",
+        ERR_BG="#FEF2F2", ERR_FG="#B91C1C", ERR_BD="#FECACA", ERR_DOT="#EF4444", ERR_SOLID="#B91C1C",
         CMD_DRY_BG="#FFFBEB", CMD_DRY_BD="#FCD34D",
         CMD_LIVE_BG="#ECFDF5", CMD_LIVE_BD="#6EE7B7",
         CMD_RUN_BG="#FEF2F2", CMD_RUN_BD="#FCA5A5",
@@ -85,17 +85,17 @@ PALETTES = {
         BG="#0B0F17", SIDEBAR="#111722", SURFACE="#151C28", INPUT="#0E141E",
         BORDER="#2F3C51", DIVIDER="#222C3C", TEXT="#E6EDF3", TEXT_DIM="#94A3B8",
         ACCENT="#06B6D4", ON_ACCENT="#041318", BUTTON_HOVER="#1E293B",
-        SELECTION="#142A3A", DISABLED="#64748B", DISABLED_BG="#1B2434",
+        SELECTION="#142A3A", DISABLED="#8091A8", DISABLED_BG="#1B2434",
         SUCCESS="#34D399", WARNING="#FBBF24", ERROR="#F87171",
         AUX_SURFACE="#0E141E", ROLE_SELECTED="#132433", ROLE_BORDER="#06B6D4",
         # UI 4.0 语义扩展令牌
         BG_APP="#0B0F17", BG_RAIL="#111722", BG_SUB="#0E141E",
         BG_CARD="#151C28", BG_CHIP="#1B2434", BG_HOVER="#1E293B",
-        BORDER_HOVER="#485B78", TEXT_SUBTLE="#64748B",
+        BORDER_HOVER="#485B78", TEXT_SUBTLE="#94A3B8",
         ACCENT_HOVER="#0891B2", ACCENT_SOFT="#102836", ACCENT_BORDER="#155E75",
-        OK_BG="#0C2922", OK_FG="#34D399", OK_BD="#135244", OK_DOT="#10B981", OK_SOLID="#059669",
-        WARN_BG="#2B200B", WARN_FG="#FBBF24", WARN_BD="#6B4E11", WARN_DOT="#F59E0B", WARN_SOLID="#D97706",
-        ERR_BG="#2D1316", ERR_FG="#F87171", ERR_BD="#6E2329", ERR_DOT="#EF4444", ERR_SOLID="#DC2626",
+        OK_BG="#0C2922", OK_FG="#34D399", OK_BD="#135244", OK_DOT="#10B981", OK_SOLID="#047857",
+        WARN_BG="#2B200B", WARN_FG="#FBBF24", WARN_BD="#6B4E11", WARN_DOT="#F59E0B", WARN_SOLID="#B45309",
+        ERR_BG="#2D1316", ERR_FG="#F87171", ERR_BD="#6E2329", ERR_DOT="#EF4444", ERR_SOLID="#B91C1C",
         CMD_DRY_BG="#241B0B", CMD_DRY_BD="#785816",
         CMD_LIVE_BG="#0C241E", CMD_LIVE_BD="#176350",
         CMD_RUN_BG="#2C1215", CMD_RUN_BD="#7F252C",
@@ -317,6 +317,17 @@ def _style_sheet(font_height):
     QPushButton[role="danger"] {{ background: {p['ERR_BG']}; color: {p['ERR_FG']}; border-color: {p['ERR_BD']}; font-weight: 600; }}
     QPushButton[role="danger"]:hover:enabled {{ background: {p['ERR_SOLID']}; color: #FFFFFF; border-color: {p['ERR_SOLID']}; }}
     QPushButton[role="dangerSolid"] {{ background: {p['ERR_SOLID']}; color: #FFFFFF; border: 1px solid {p['ERR_SOLID']}; font-weight: 700; }}
+    QPushButton#cmdActionBtn {{ border: 2px solid transparent; border-radius: 8px; padding: 0 14px; font-size: 12.5px; font-weight: 700; }}
+    QPushButton#cmdActionBtn:focus {{ border-color: {p['ACCENT']}; }}
+    QPushButton#cmdActionBtn[cmdTone="stop"] {{ background: {p['ERR_SOLID']}; color: #FFFFFF; }}
+    QPushButton#cmdActionBtn[cmdTone="stop"]:hover:enabled {{ background: #991B1B; }}
+    QPushButton#cmdActionBtn[cmdTone="primary"] {{ background: {p['ACCENT']}; color: {p['ON_ACCENT']}; }}
+    QPushButton#cmdActionBtn[cmdTone="primary"]:hover:enabled {{ background: {p['ACCENT_HOVER']}; }}
+    QPushButton#cmdActionBtn[cmdTone="dry"] {{ background: {p['WARN_SOLID']}; color: #FFFFFF; }}
+    QPushButton#cmdActionBtn[cmdTone="dry"]:hover:enabled {{ background: #92400E; }}
+    QPushButton#cmdActionBtn[cmdTone="live"] {{ background: {p['OK_SOLID']}; color: #FFFFFF; }}
+    QPushButton#cmdActionBtn[cmdTone="live"]:hover:enabled {{ background: #065F46; }}
+    QPushButton#cmdActionBtn[cmdTone="disabled"] {{ background: {p['BG_CHIP']}; color: {p['TEXT_SUBTLE']}; border-color: {p['DIVIDER']}; }}
     QPushButton[role="ghost"] {{ background: transparent; color: {TEXT_DIM}; border: 1px solid transparent; padding: 3px 8px; min-height: 24px; }}
     QPushButton[role="ghost"]:hover:enabled {{ background: {p['BG_CHIP']}; color: {TEXT}; border-color: {DIVIDER}; }}
     QPushButton[role="sysNav"] {{
@@ -380,11 +391,6 @@ def _style_sheet(font_height):
     QFrame#toolGroup {{ background: {SURFACE}; border: 1px solid {DIVIDER}; border-radius: 8px; }}
     QFrame#activityCard {{ background: {SURFACE}; border: 1px solid {DIVIDER}; border-radius: 8px; }}
     QScrollArea#roleStrip, QWidget#roleStripBody {{ background: transparent; border: none; }}
-    QFrame#roleItem {{ background: {p['BG_CARD']}; border: 1px solid {DIVIDER}; border-radius: 9px; }}
-    QFrame#roleItem[selected="true"] {{ border-color: {p['ACCENT']}; background: {p['ROLE_SELECTED']}; }}
-    QFrame#roleItem:focus {{ border-color: {ACCENT}; }}
-    QFrame#roleItem QCheckBox[role="captain"] {{ font-size: 11px; }}
-    QFrame#roleItem QCheckBox {{ min-height: 24px; spacing: 5px; padding: 0; }}
     QPushButton:disabled, QToolButton:disabled, QLineEdit:disabled, QComboBox:disabled,
     QSpinBox:disabled, QDoubleSpinBox:disabled {{
         color: {DISABLED}; background: {DISABLED_BG}; border-color: {DIVIDER};

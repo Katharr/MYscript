@@ -374,6 +374,7 @@ class MainWindow(QMainWindow):
         cb_lay.addWidget(self.cmd_daily_note)
 
         self.cmd_action_btn = QPushButton(self.cmd_bar)
+        self.cmd_action_btn.setObjectName("cmdActionBtn")
         self.cmd_action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cmd_action_btn.setMinimumHeight(36)
         self.cmd_action_btn.clicked.connect(self._on_cmd_action)
@@ -610,58 +611,76 @@ class MainWindow(QMainWindow):
             return "role_window", "启动登录"
         return None, ""
 
+    def _set_cmd_action_tone(self, tone: str) -> None:
+        if self.cmd_action_btn.property("cmdTone") != tone:
+            self.cmd_action_btn.setProperty("cmdTone", tone)
+            self.cmd_action_btn.style().unpolish(self.cmd_action_btn)
+            self.cmd_action_btn.style().polish(self.cmd_action_btn)
+            self.cmd_action_btn.update()
+
+    def _effective_task_namespace(self, key: str) -> str:
+        if key == "general":
+            return "organize_bag"
+        if key == "dungeon":
+            from types import SimpleNamespace
+            from ..tasks.daily import DailyTask
+            resolved = DailyTask._selected_dungeon(
+                SimpleNamespace(task_cfg=lambda name: cfg_mod.task_config(self.cfg, name))
+            )
+            return resolved or "dungeon"
+        return key
+
     def _task_is_dry(self, key: str) -> bool:
         page = self.pages.get(key)
         if page is not None and hasattr(page, "is_dry_run"):
             return bool(page.is_dry_run())
-        namespace = "organize_bag" if key == "general" else key
+        namespace = self._effective_task_namespace(key)
         return bool(cfg_mod.task_config(self.cfg, namespace).get("dry_run", True))
 
     def _daily_summary_counts(self):
-        steps = cfg_mod.task_config(self.cfg, "daily").get("steps") or []
-        if not steps:
-            from ..tasks.daily import CHAINABLE
-            steps = [{"task": name, "enabled": True} for name in CHAINABLE]
+        from .daily_page import normalize_steps
+        steps = normalize_steps(cfg_mod.task_config(self.cfg, "daily").get("steps"))
         exec_n = skip_n = 0
         for step in steps:
-            if not isinstance(step, dict) or not step.get("enabled", True):
+            if not step["enabled"]:
                 continue
-            tk = step.get("task", "")
-            namespace = tk
-            if tk == "dungeon":
-                selected = cfg_mod.task_config(self.cfg, "dungeon").get("selected")
-                from ..tasks import get_task
-                namespace = selected if get_task(selected) else "taohaiqu"
+            namespace = self._effective_task_namespace(step["task"])
             if cfg_mod.task_config(self.cfg, namespace).get("dry_run", True):
                 skip_n += 1
             else:
                 exec_n += 1
         return exec_n, skip_n
 
+    def _task_readiness(self, key: str, sel_cnt: int, has_error: bool, cap_in: bool):
+        if has_error:
+            return False, "检测失败", "err", "窗口检测失败，请刷新后重试。"
+        if sel_cnt == 0:
+            return False, "未选角色", "err", "尚未勾选执行角色窗口，请在左侧编队中至少勾选 1 个角色。"
+        if key == "dungeon" and not cap_in:
+            return False, "队长未参战", "err", "全局队长未包含在本次勾选的执行角色中。"
+        return True, "就绪可运行", "ok", ""
+
     def _refresh_task_rail(self, locked: bool):
         p = T.current_palette()
         theme = T.current_appearance()
-        has_sel = bool(self.selection.selected)
+        sel_cnt = len(self.selection.selected)
+        has_error = bool(self._window_scan_error)
         cap_in = self.selection.captain in self.selection.selected if self.selection.captain is not None else False
+        running_key, _ = self._running_task_info()
         for key, _title in self.TASK_NAV:
             item = self.task_nav_items[key]
-            if key == "daily":
+            if key == running_key:
+                sub, tone = "运行中", "live"
+            elif key == "daily":
                 ex, sk = self._daily_summary_counts()
                 sub = f"实跑 {ex} · 跳过 {sk}"
-                tone = "err" if (not has_sel or self._window_scan_error) else ("live" if ex > 0 else "warn")
-            elif key == "general":
-                is_dry = self._task_is_dry(key)
-                sub = "演练安全态" if is_dry else "实战就绪"
-                tone = "warn" if is_dry else "ok"
+                tone = "err" if (not sel_cnt or has_error) else ("live" if ex > 0 else "warn")
             else:
-                is_dry = self._task_is_dry(key)
-                if self._window_scan_error:
-                    sub, tone = "检测失败", "err"
-                elif not has_sel:
-                    sub, tone = "未选角色", "err"
-                elif key == "dungeon" and not cap_in:
-                    sub, tone = "队长未参战", "err"
+                ok, badge, rt, _ = self._task_readiness(key, sel_cnt, has_error, cap_in)
+                if not ok:
+                    sub, tone = badge, rt
                 else:
+                    is_dry = self._task_is_dry(key)
                     sub = "演练安全态" if is_dry else "实战就绪"
                     tone = "warn" if is_dry else "live"
             item.update_view(self.current_page == key, sub, tone, locked, p, theme)
@@ -685,21 +704,15 @@ class MainWindow(QMainWindow):
             if key == "daily":
                 ex, sk = self._daily_summary_counts()
                 is_dry = ex == 0
-                ok = sel_cnt > 0 and not has_error
-                badge = "检测失败" if has_error else ("未选角色" if sel_cnt == 0 else "就绪可运行")
-                tone = "err" if not ok else "ok"
-                reason = (f"已选 {sel_cnt} 号 · 将实战 {ex} 项 · 演练跳过 {sk} 项"
-                          if ok else ("窗口检测失败，请刷新后重试。" if has_error else "尚未勾选执行角色窗口，请在左侧编队中至少勾选 1 个角色。"))
+                ok, badge, tone, reason = self._task_readiness(key, sel_cnt, has_error, cap_in)
+                if ok:
+                    reason = f"已选 {sel_cnt} 号 · 将实战 {ex} 项 · 演练跳过 {sk} 项"
             else:
                 is_dry = self._task_is_dry(key)
-                if has_error:
-                    ok, badge, tone, reason = False, "检测失败", "err", "窗口检测失败，请刷新后重试。"
-                elif sel_cnt == 0:
-                    ok, badge, tone, reason = False, "未选角色", "err", "尚未勾选执行角色窗口，请在左侧编队中至少勾选 1 个角色。"
-                elif key == "dungeon" and not cap_in:
-                    ok, badge, tone, reason = False, "队长未参战", "err", "全局队长未包含在本次勾选的执行角色中。"
-                else:
-                    ok, badge, tone, reason = True, "就绪可运行", "ok", f"已锁定 {sel_cnt} 个执行角色 · {'仅识别不发送真实输入' if is_dry else '真实操作游戏窗口'}"
+                ok, badge, tone, reason = self._task_readiness(key, sel_cnt, has_error, cap_in)
+                if ok:
+                    scope = "整理背包 · " if key == "general" else ""
+                    reason = f"{scope}已锁定 {sel_cnt} 个执行角色 · {'仅识别不发送真实输入' if is_dry else '真实操作游戏窗口'}"
         else:
             is_dry, ok, badge, tone = True, True, "", "neutral"
             reason = self.PAGE_DESCS.get(key, "")
@@ -739,40 +752,29 @@ class MainWindow(QMainWindow):
                 self.cmd_mode_seg.update_state(is_dry, p, enabled=not running and not locked)
 
             self.cmd_action_btn.setVisible(True)
+            can_start = ok and not locked
             if running:
                 self.cmd_action_btn.setEnabled(True)
                 self.cmd_action_btn.setText(f"紧急停止 ({hotkey})")
                 self.cmd_action_btn.setIcon(svg_icon("stop", "#FFFFFF", 14))
-                self.cmd_action_btn.setStyleSheet(
-                    f"background:{p['ERR_SOLID']}; color:#FFFFFF; border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
-                )
+                self._set_cmd_action_tone("stop")
             elif key == "daily":
-                self.cmd_action_btn.setEnabled(ok and not locked)
+                self.cmd_action_btn.setEnabled(can_start)
                 self.cmd_action_btn.setText(f"开始一条龙 ({sel_cnt}号)")
-                self.cmd_action_btn.setIcon(svg_icon("play", p["ON_ACCENT"], 14))
-                self.cmd_action_btn.setStyleSheet(
-                    f"background:{p['ACCENT'] if (ok and not locked) else p['BG_CHIP']}; "
-                    f"color:{p['ON_ACCENT'] if (ok and not locked) else p['TEXT_SUBTLE']}; "
-                    "border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
-                )
+                self.cmd_action_btn.setIcon(svg_icon("play", p["ON_ACCENT"] if can_start else p["TEXT_SUBTLE"], 14))
+                self._set_cmd_action_tone("primary" if can_start else "disabled")
             elif is_dry:
-                self.cmd_action_btn.setEnabled(ok and not locked)
-                self.cmd_action_btn.setText(f"演练自检 · {cur_title}")
-                self.cmd_action_btn.setIcon(svg_icon("eye", "#FFFFFF", 14))
-                self.cmd_action_btn.setStyleSheet(
-                    f"background:{p['WARN_SOLID'] if (ok and not locked) else p['BG_CHIP']}; "
-                    f"color:{'#FFFFFF' if (ok and not locked) else p['TEXT_SUBTLE']}; "
-                    "border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
-                )
+                self.cmd_action_btn.setEnabled(can_start)
+                label = "演练背包 · 整理背包" if key == "general" else f"演练自检 · {cur_title}"
+                self.cmd_action_btn.setText(label)
+                self.cmd_action_btn.setIcon(svg_icon("eye", "#FFFFFF" if can_start else p["TEXT_SUBTLE"], 14))
+                self._set_cmd_action_tone("dry" if can_start else "disabled")
             else:
-                self.cmd_action_btn.setEnabled(ok and not locked)
-                self.cmd_action_btn.setText(f"实战运行 · {cur_title}")
-                self.cmd_action_btn.setIcon(svg_icon("play", "#FFFFFF", 14))
-                self.cmd_action_btn.setStyleSheet(
-                    f"background:{p['OK_SOLID'] if (ok and not locked) else p['BG_CHIP']}; "
-                    f"color:{'#FFFFFF' if (ok and not locked) else p['TEXT_SUBTLE']}; "
-                    "border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
-                )
+                self.cmd_action_btn.setEnabled(can_start)
+                label = "实战背包 · 整理背包" if key == "general" else f"实战运行 · {cur_title}"
+                self.cmd_action_btn.setText(label)
+                self.cmd_action_btn.setIcon(svg_icon("play", "#FFFFFF" if can_start else p["TEXT_SUBTLE"], 14))
+                self._set_cmd_action_tone("live" if can_start else "disabled")
         else:
             self.cmd_bar.setStyleSheet(f"QFrame#cmdBar {{ background:{p['BG_CARD']}; border-bottom:1px solid {p['DIVIDER']}; }}")
             self.cmd_reason.setText(reason)
@@ -782,11 +784,9 @@ class MainWindow(QMainWindow):
             self.cmd_action_btn.setVisible(running)
             if running:
                 self.cmd_action_btn.setEnabled(True)
-                self.cmd_action_btn.setText(f"紧急停止 ({running_title})")
+                self.cmd_action_btn.setText(f"紧急停止 ({hotkey})")
                 self.cmd_action_btn.setIcon(svg_icon("stop", "#FFFFFF", 14))
-                self.cmd_action_btn.setStyleSheet(
-                    f"background:{p['ERR_SOLID']}; color:#FFFFFF; border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
-                )
+                self._set_cmd_action_tone("stop")
 
     def _set_current_task_dry(self, is_dry: bool):
         key = self.current_page
@@ -1189,7 +1189,7 @@ class MainWindow(QMainWindow):
         if not locked:
             self._missing_captain_notified = False
         if changed:
-            self.log_panel.append("队长窗口已变化，已重新指定顶部队长。", "warn", "窗口")
+            self.log_panel.append("队长窗口已变化，已重新指定左侧队长。", "warn", "窗口")
         from ..core import calib_profiles as calib
         self.selection.write(self.cfg)
         selected = [i for i, h in enumerate(self.selection.order) if h in self.selection.selected]

@@ -202,11 +202,17 @@ class TaskPage(QWidget):
 
     def set_dry_run(self, is_dry: bool) -> None:
         """供置顶控制栏统一同步演练/实战模式；沿用页面既有保存与回滚。"""
-        if self._start_pending or self._runtime_running():
+        if (self._start_pending or self._runtime_running()
+                or getattr(self, "_calibration_dialog", None) is not None):
             return
         live = getattr(self, "live_mode", None)
         if live is not None:
             live.setChecked(not is_dry)
+            actual_dry = self.is_dry_run()
+            if live.isChecked() == actual_dry:
+                live.blockSignals(True)
+                live.setChecked(not actual_dry)
+                live.blockSignals(False)
         self.mode_label.setText("演练" if self.is_dry_run() else "实战")
 
     def add_control(self, label, widget):

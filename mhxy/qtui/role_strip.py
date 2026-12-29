@@ -156,14 +156,19 @@ class RoleItem(QFrame):
         if captain:
             self.captain.setText("★ 队长")
             self.captain.setStyleSheet(
-                f"background:{p['CAP_BG']}; color:{p['CAP_FG']}; border:1px solid {p['CAP_BD']}; "
-                "border-radius:10px; padding:1px 7px; min-height:18px; font-size:11.5px; font-weight:700;"
+                f"QPushButton {{ background:{p['CAP_BG']}; color:{p['CAP_FG']}; border:1px solid {p['CAP_BD']}; "
+                "border-radius:10px; padding:1px 7px; min-height:18px; font-size:11.5px; font-weight:700; }"
+                f"QPushButton:focus {{ border-color:{p['ACCENT']}; }}"
+                f"QPushButton:disabled {{ color:{p['DISABLED']}; background:{p['DISABLED_BG']}; border-color:{p['DIVIDER']}; }}"
             )
         else:
             self.captain.setText("设队长")
             self.captain.setStyleSheet(
-                f"background:{p['BG_CHIP']}; color:{p['TEXT_DIM']}; border:1px solid {p['DIVIDER']}; "
-                "border-radius:10px; padding:1px 7px; min-height:18px; font-size:11.5px; font-weight:500;"
+                f"QPushButton {{ background:{p['BG_CHIP']}; color:{p['TEXT_DIM']}; border:1px solid {p['DIVIDER']}; "
+                "border-radius:10px; padding:1px 7px; min-height:18px; font-size:11.5px; font-weight:500; }"
+                f"QPushButton:hover:enabled {{ background:{p['BG_HOVER']}; border-color:{p['BORDER_HOVER']}; }}"
+                f"QPushButton:focus {{ border-color:{p['ACCENT']}; }}"
+                f"QPushButton:disabled {{ color:{p['DISABLED']}; background:{p['DISABLED_BG']}; border-color:{p['DIVIDER']}; }}"
             )
         tone = activity[1]
         act_color = (
@@ -181,6 +186,7 @@ class RoleItem(QFrame):
             mismatch = bool(target_size) and tuple(state.size) != tuple(target_size)
             if mismatch:
                 self.size_label.setText(sz_text + " !")
+                self.size_label.setAccessibleName(f"窗口尺寸不一致：{sz_text}")
                 self.size_label.setToolTip(
                     f"当前窗口尺寸 {sz_text} 与激活尺寸组 {target_size[0]}×{target_size[1]} 不一致"
                 )
@@ -189,12 +195,14 @@ class RoleItem(QFrame):
                 )
             else:
                 self.size_label.setText(sz_text)
+                self.size_label.setAccessibleName(f"窗口尺寸：{sz_text}")
                 self.size_label.setToolTip(f"窗口尺寸 {sz_text}")
                 self.size_label.setStyleSheet(
                     f"color:{p['TEXT_SUBTLE']}; font-size:11.5px; font-weight:400; border:none; background:transparent;"
                 )
         else:
             self.size_label.setText("")
+            self.size_label.setAccessibleName("")
             self.size_label.setToolTip("")
 
     def update_state(self, state: WindowState, selected: bool, captain: bool,
@@ -209,9 +217,12 @@ class RoleItem(QFrame):
         self.name.set_full_text(state.label)
         self.selected_box.setAccessibleName("选择执行窗口：" + state.label)
         self.captain.setAccessibleName("设为队长：" + state.label)
-        self.setAccessibleName(state.label)
+        status_name = STATUS_NAMES[state.status]
+        self.setAccessibleName(f"{state.label}，{status_name}")
+        self.dot.setAccessibleName(status_name)
+        self.dot.setToolTip(status_name)
         self.light.setText({"ready": "●", "pending": "?", "failed": "!"}[state.status])
-        self.light.setAccessibleName(STATUS_NAMES[state.status])
+        self.light.setAccessibleName(status_name)
         T.set_tone(self.light, {"ready": "success", "pending": "warning", "failed": "error"}[state.status])
         self.activity.set_full_text(activity[0])
         self.activity.setAccessibleName(activity[0])
@@ -262,6 +273,10 @@ class RoleStrip(QScrollArea):
         for hwnd in list(self.items):
             if hwnd not in order:
                 item = self.items.pop(hwnd)
+                try:
+                    T.events().changed.disconnect(item._restyle)
+                except (RuntimeError, TypeError):
+                    pass
                 self.row.removeWidget(item)
                 item.hide()
                 item.setParent(None)
