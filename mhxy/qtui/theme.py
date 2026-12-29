@@ -305,6 +305,13 @@ def _style_sheet(font_height):
         selection-background-color: {p['BG_HOVER']}; selection-color: {p['TEXT']};
     }}
     QTableWidget#checkTable::item {{ border-bottom: 1px solid {p['DIVIDER']}; padding: 4px 8px; }}
+    QTableView#v4Table {{
+        background: {p['BG_CARD']}; color: {p['TEXT']};
+        border: 1px solid {p['DIVIDER']}; border-radius: 8px; outline: none;
+        alternate-background-color: {p['BG_SUB']};
+        selection-background-color: {p['BG_HOVER']}; selection-color: {p['TEXT']};
+    }}
+    QTableView#v4Table::item {{ border-bottom: 1px solid {p['DIVIDER']}; padding: 4px 8px; }}
     QWidget#cellWrap {{ background: transparent; border: none; }}
 
     QFrame#navigation, QWidget#navigationBody {{ background: {SIDEBAR}; }}

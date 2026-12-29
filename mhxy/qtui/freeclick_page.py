@@ -4,14 +4,14 @@ import copy
 from uuid import uuid4
 
 from PySide6.QtCore import QMimeData, Qt
-from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QInputDialog, QLabel, QPushButton, QWidget
 
 from ..core import calib_profiles as calib, config as cfg_mod, vision
 from ..tasks.freeclick import FreeClickTask
 from . import theme as T
 from .inventory_items_dialog import ItemsModel, capture_item, items_view
 from .inventory_panel import _ConfigTaskPage
-from .widgets import Card, ComboBox as QComboBox, FlowLayout, make_badge, update_badge
+from .widgets import Card, ComboBox as QComboBox, field_row, make_badge, update_badge
 
 
 class _StepsModel(ItemsModel):
@@ -83,12 +83,14 @@ class FreeClickPage(_ConfigTaskPage):
         # ---- 卡片 1：清单与识别区 ----
         list_actions_host = QWidget(self)
         list_actions_host.setObjectName("cleanHost")
-        list_actions = FlowLayout(list_actions_host, spacing=6)
+        list_actions = QHBoxLayout(list_actions_host)
+        list_actions.setContentsMargins(0, 0, 0, 0)
+        list_actions.setSpacing(6)
         self.delete_list_button = None
         for text, callback in (("新建清单", self.create_list), ("重命名清单", self.rename_list),
                                ("删除清单", self.delete_list)):
             button = QPushButton(text, list_actions_host)
-            T.set_role(button, "danger" if text == "删除清单" else "rowAction")
+            T.set_role(button, "rowDanger" if text == "删除清单" else "rowAction")
             button.clicked.connect(callback)
             list_actions.addWidget(button)
             self._edit_controls.append(button)
@@ -97,44 +99,55 @@ class FreeClickPage(_ConfigTaskPage):
 
         list_card = Card("自由点击 · 清单与识别区", "freeclick", extra_widget=list_actions_host, parent=self)
 
-        sel_row = QHBoxLayout()
+        sel_host = QWidget(list_card)
+        sel_host.setObjectName("cleanHost")
+        sel_row = QHBoxLayout(sel_host)
         sel_row.setContentsMargins(0, 0, 0, 0)
         sel_row.setSpacing(8)
-        self.list_combo = QComboBox(list_card)
+        self.list_combo = QComboBox(sel_host)
         self.list_combo.currentIndexChanged.connect(self._select_list)
-        self.list_combo.setMinimumWidth(180)
-        self.list_combo.setMaximumWidth(420)
+        self.list_combo.setMinimumWidth(160)
+        self.list_combo.setMaximumWidth(280)
         self._edit_controls.append(self.list_combo)
         self.step_count_badge = make_badge("0 步", "neutral")
         sel_row.addWidget(self.list_combo, 1)
         sel_row.addWidget(self.step_count_badge)
-        list_card.body.addLayout(sel_row)
+        list_card.body.addWidget(field_row(
+            "当前点击清单", "切换或管理多套自由点击步骤清单", sel_host,
+        ))
 
-        region_bar = FlowLayout(spacing=8)
-        self.region_status = QLabel("识别区：整窗检测", list_card)
-        self.region_status.setObjectName("fieldDesc")
+        region_host = QWidget(list_card)
+        region_host.setObjectName("cleanHost")
+        region_bar = QHBoxLayout(region_host)
+        region_bar.setContentsMargins(0, 0, 0, 0)
+        region_bar.setSpacing(6)
         self.region_badge = make_badge("整窗检测", "neutral")
-        region_bar.addWidget(self.region_status)
         region_bar.addWidget(self.region_badge)
         for text, callback in (("框选识别区", lambda: self.set_region(False)),
                                ("恢复整窗检测", lambda: self.set_region(True))):
-            button = QPushButton(text, list_card)
+            button = QPushButton(text, region_host)
             T.set_role(button, "rowAction")
             button.clicked.connect(callback)
             region_bar.addWidget(button)
             self._edit_controls.append(button)
-        list_card.body.addLayout(region_bar)
+        region_row = field_row("检测识别区", "识别区：整窗检测", region_host, with_divider=False)
+        self.region_status = region_row.desc_label
+        list_card.body.addWidget(region_row)
         self.content_layout.addWidget(list_card)
 
         # ---- 卡片 2：步骤截图队列 ----
         shot_actions_host = QWidget(self)
         shot_actions_host.setObjectName("cleanHost")
-        shot_actions = FlowLayout(shot_actions_host, spacing=6)
+        shot_actions = QHBoxLayout(shot_actions_host)
+        shot_actions.setContentsMargins(0, 0, 0, 0)
+        shot_actions.setSpacing(6)
         add_btn = QPushButton("框选加截图", shot_actions_host)
         T.set_role(add_btn, "primary")
+        add_btn.setMinimumHeight(28)
         add_btn.clicked.connect(self.add_shot)
         refresh_btn = QPushButton("刷新配置", shot_actions_host)
         T.set_role(refresh_btn, "rowAction")
+        refresh_btn.setMinimumHeight(28)
         refresh_btn.clicked.connect(self.refresh_config)
         for btn in (add_btn, refresh_btn):
             shot_actions.addWidget(btn)
@@ -142,25 +155,32 @@ class FreeClickPage(_ConfigTaskPage):
 
         steps_card = Card("步骤截图队列", "tasks", extra_widget=shot_actions_host, parent=self)
 
-        tools = FlowLayout(spacing=6)
+        self._tools_bar = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._tools_bar.setContentsMargins(0, 0, 0, 0)
+        self._tools_bar.setSpacing(8)
+        tools = QHBoxLayout()
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(6)
         for text, callback in (("重新标定", self.recalibrate),
                                ("上移", lambda: self.move_step(-1)),
                                ("下移", lambda: self.move_step(1)),
                                ("删除步骤", self.delete_step)):
             button = QPushButton(text, steps_card)
-            T.set_role(button, "danger" if text == "删除步骤" else "rowAction")
+            T.set_role(button, "rowDanger" if text == "删除步骤" else "rowAction")
             button.clicked.connect(callback)
             tools.addWidget(button)
             self._edit_controls.append(button)
-        steps_card.body.addLayout(tools)
+        self._tools_bar.addLayout(tools)
 
         hint = QLabel("拖动行或点上移/下移排序，双击名称编辑。", steps_card)
         hint.setObjectName("fieldDesc")
         hint.setWordWrap(True)
-        steps_card.body.addWidget(hint)
+        self._tools_bar.addWidget(hint, 1)
+        steps_card.body.addLayout(self._tools_bar)
 
         self.model = _StepsModel(self, self.edit_step, self.reorder_step)
         self.view = items_view(steps_card, self.model)
+        self.view.setObjectName("v4Table")
         self.view.setMinimumHeight(240)
         self.view.setDragEnabled(True)
         self.view.setAcceptDrops(True)
@@ -171,6 +191,14 @@ class FreeClickPage(_ConfigTaskPage):
         self.view.setToolTip("拖动行或点上移/下移排序，双击名称编辑。")
         steps_card.body.addWidget(self.view, 1)
         self.content_layout.addWidget(steps_card, 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_tools_bar"):
+            direction = (QBoxLayout.Direction.TopToBottom if event.size().width() < 500
+                         else QBoxLayout.Direction.LeftToRight)
+            if self._tools_bar.direction() != direction:
+                self._tools_bar.setDirection(direction)
 
     def _set_editable(self, editable):
         super()._set_editable(editable)

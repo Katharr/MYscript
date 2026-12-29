@@ -526,7 +526,12 @@ class RoleCheckBox(QWidget):
 
 
 class Card(QFrame):
-    """统一圆角卡片容器（标题条 + 内容体），窄窗下自动折行放置右上角操作区。"""
+    """统一圆角卡片容器（标题条 + 内容体），窄窗下自动折行放置右上角操作区。
+
+    `extra_widget` 容器应使用 `QHBoxLayout` 或单个控件，不要使用 `FlowLayout`
+    （其 `sizeHint()` 仅返回单个最宽子项宽度，会导致标题栏按钮竖排堆叠），
+    且窄窗下按钮总宽应控制在安全范围内。
+    """
 
     def __init__(self, title: str, icon_name: str, pal: dict | None = None,
                  extra_widget: QWidget | None = None, parent=None):

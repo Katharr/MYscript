@@ -664,22 +664,30 @@ class UiV4MainWindowTests(unittest.TestCase):
             self.assertIsNone(page.calibration_readiness())
             self.assertGreaterEqual(thread_cls.call_count, 1)
 
-        # UI 4.0 卡片化：无旧底部启动栏与重复 live_mode 复选框
+        # UI 4.0 卡片化：无旧底部启动栏与重复 live_mode 复选框，标题条操作区为水平布局
+        from PySide6.QtWidgets import QHBoxLayout
         self.assertTrue(page.USE_V4_CARDS)
         self.assertFalse(hasattr(page, "live_mode"))
         self.assertFalse(page.start_button.isVisible())
         self.assertFalse(page.stop_button.isVisible())
+        self.assertIsInstance(page.add_equipment_button.parentWidget().layout(), QHBoxLayout)
+        self.assertEqual(page.templates_view.objectName(), "v4Table")
+        self.assertEqual(page.progress_view.objectName(), "v4Table")
+        self.assertIn("QTableView#v4Table", self.app.styleSheet())
 
         # 5 个核心模板清单表（5 列 5 行）
         self.assertEqual(page.templates_model.columnCount(), 5)
         self.assertEqual(page.templates_model.rowCount(), 5)
+        self.assertEqual(len(page._row_status_badges), 5)
         self.assertEqual(page.add_equipment_button.text(), "+ 标定商品模板")
 
-        # 模拟异步解码返回损坏（None），立即切为缺标定并同步置顶栏与左侧状态灯
+        # 模拟异步解码返回损坏（None），立即切为缺标定并同步置顶栏、状态徽章与左侧状态灯
         import os
         sig = (os.path.abspath(str(tpl_path)), os.stat(tpl_path).st_mtime_ns)
         page._apply_thumbnails([(sig, None)])
         self.app.processEvents()
+        self.assertEqual(page._row_status_badges[0].text(), "未标定")
+        self.assertEqual(page._row_status_badges[0].property("badgeTone"), "warn")
         self.assertIn("缺标定", w.task_nav_items["sniper"].sub_lbl.text())
         self.assertIn("缺少 5 项必要标定", w.cmd_reason.text())
 
@@ -1142,15 +1150,23 @@ class UiV4MainWindowTests(unittest.TestCase):
         page = w.pages["freeclick"]
         self.app.processEvents()
 
+        from PySide6.QtWidgets import QHBoxLayout
         self.assertTrue(page.USE_V4_CARDS)
         self.assertFalse(hasattr(page, "live_mode"))
         self.assertFalse(page.start_button.isVisible())
         self.assertFalse(page.stop_button.isVisible())
+        self.assertIsInstance(page.delete_list_button.parentWidget().layout(), QHBoxLayout)
+        self.assertEqual(page.view.objectName(), "v4Table")
         self.assertEqual(page.region_status.text(), "识别区：整窗检测")
         self.assertEqual(page.region_badge.text(), "整窗检测")
         self.assertEqual(page.step_count_badge.text(), "0 步")
         # 仅有一套清单时禁用删除
         self.assertFalse(page.delete_list_button.isEnabled())
+        from mhxy.qtui.widgets import Card
+        step_cards = page.findChildren(Card)
+        self.assertEqual(len(step_cards), 2)
+        for card in step_cards:
+            self.assertIsInstance(card._extra_widget.layout(), QHBoxLayout)
 
         # 新建清单并切换
         with patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("活动二", True)):
@@ -1220,21 +1236,33 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.assertIn("2", page.team_hint.text())
         self.assertIn("实战", page.team_hint.text())
 
-        # 队长窗口处于 failed 状态时给出精确“窗口异常”提示
+        # 队长窗口处于 failed 状态时给出精确“窗口异常”提示并同步 infoBanner 告警色
         page.update_windows([
             WindowState(101, "测试甲", "failed", False, (1024, 768)),
             WindowState(102, "测试乙", "ready", False, (1024, 768)),
         ], "")
         self.assertIn("窗口异常", page.team_hint.text())
+        self.assertEqual(page.team_banner.property("tone"), "warn")
+        self.assertEqual(page.team_hint.property("tone"), "warn")
         page.update_windows([
             WindowState(101, "测试甲", "ready", False, (1024, 768)),
             WindowState(102, "测试乙", "ready", False, (1024, 768)),
         ], "")
+        self.assertEqual(page.team_banner.property("tone"), "")
+        self.assertEqual(page.team_hint.property("tone"), "")
 
-        # 宽屏对称双卡（左右排布），窄窗自动折为上下排布
+        # 与全站其他页面一致：宽屏与窄窗均采用全宽纵向双卡，标题条右上角聚合标定/刷新/模式拨杆
+        from PySide6.QtWidgets import QHBoxLayout
+        self.assertIsInstance(page.team_card._extra_widget.layout(), QHBoxLayout)
+        self.assertIsInstance(page.bag_card._extra_widget.layout(), QHBoxLayout)
+        self.assertIs(page.team_calibration_button.parentWidget(), page.team_card._extra_widget)
+        self.assertIs(page.team_mode_seg.parentWidget(), page.team_card._extra_widget)
+        self.assertIs(page.calibrate_button.parentWidget(), page.bag_card._extra_widget)
+        self.assertIs(page.refresh_button.parentWidget(), page.bag_card._extra_widget)
+        self.assertIs(page.bag_mode_seg.parentWidget(), page.bag_card._extra_widget)
         page.resize(820, 600)
         self.app.processEvents()
-        self.assertEqual(page.cards_layout.direction(), QBoxLayout.Direction.LeftToRight)
+        self.assertEqual(page.cards_layout.direction(), QBoxLayout.Direction.TopToBottom)
         page.resize(520, 600)
         self.app.processEvents()
         self.assertEqual(page.cards_layout.direction(), QBoxLayout.Direction.TopToBottom)

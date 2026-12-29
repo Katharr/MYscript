@@ -15,7 +15,7 @@ from ..tasks.sniper import SniperTask
 from . import theme as T
 from .task_page import TaskPage
 from .widgets import (
-    Card, FlowLayout, SpinBox as QSpinBox, TableView as QTableView,
+    Card, SpinBox as QSpinBox, TableView as QTableView,
     field_row, make_badge, set_window_summary, update_badge,
 )
 
@@ -32,7 +32,7 @@ def _template_signature(path):
     return absolute, stamp
 
 
-def _load_thumb(path, max_h=64):
+def _load_thumb(path, max_h=40):
     """仅在 worker 调用；返回独立 QImage，QPixmap 留到 Qt 主线程创建。
 
     沿用旧 widgets.load_thumb 的 PIL 读取、RGB fallback 和失败返回空值
@@ -94,6 +94,7 @@ class SniperPage(TaskPage):
         self._last_table_state = None
         self._row_action_buttons = []
         self._row_delete_buttons = []
+        self._row_status_badges = []
         self._progress_snapshot = None
         self._calibration_dialog = None
         self._window_snapshot = None
@@ -111,17 +112,21 @@ class SniperPage(TaskPage):
         # ---- 卡片 1：监控模板与购买上限 ----
         actions_host = QWidget(self)
         actions_host.setObjectName("cleanHost")
-        actions = FlowLayout(actions_host, spacing=6)
+        actions = QHBoxLayout(actions_host)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(6)
         self.add_equipment_button = QPushButton("+ 标定商品模板", actions_host)
         self.add_equipment_button.setProperty("role", "rowAction")
         self.add_equipment_button.clicked.connect(
             lambda: self._open_calibration_for(("templates", "sniper_product")),
         )
-        self.calibration_button = QPushButton("标定区域与模板", actions_host)
+        self.calibration_button = QPushButton("标定总览", actions_host)
         self.calibration_button.setProperty("role", "rowAction")
+        self.calibration_button.setToolTip("打开秒装备全部区域与模板标定")
         self.calibration_button.clicked.connect(lambda: self._open_calibration())
-        self.refresh_button = QPushButton("刷新配置", actions_host)
+        self.refresh_button = QPushButton("刷新", actions_host)
         self.refresh_button.setProperty("role", "rowAction")
+        self.refresh_button.setToolTip("重新读取配置")
         self.refresh_button.clicked.connect(self.refresh_config)
         actions.addWidget(self.add_equipment_button)
         actions.addWidget(self.calibration_button)
@@ -153,10 +158,11 @@ class SniperPage(TaskPage):
         self.templates_view, self.templates_model = _table(
             config_card,
             ("监控项 / 模板", "缩略图", "状态", "模板路径", "操作"),
-            (136, 84, 140, 128),
+            (108, 84, 132, 128),
         )
-        self.templates_view.setIconSize(QSize(128, 64))
-        self.templates_view.verticalHeader().setDefaultSectionSize(72)
+        self.templates_view.setObjectName("v4Table")
+        self.templates_view.setIconSize(QSize(96, 40))
+        self.templates_view.verticalHeader().setDefaultSectionSize(52)
         self.templates_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.templates_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.templates_view.doubleClicked.connect(self._on_template_double_clicked)
@@ -166,14 +172,20 @@ class SniperPage(TaskPage):
         # ---- 卡片 2：各窗口实时抢购进度 ----
         self.progress_badge = make_badge("待启动", "neutral")
         progress_card = Card("各窗口实时抢购进度", "role_window", extra_widget=self.progress_badge, parent=self)
-        self.progress_label = QLabel("购买进度：待启动", progress_card)
-        self.progress_label.setObjectName("fieldDesc")
+        progress_banner = QFrame(progress_card)
+        progress_banner.setObjectName("infoBanner")
+        pb_lay = QHBoxLayout(progress_banner)
+        pb_lay.setContentsMargins(12, 8, 12, 8)
+        self.progress_label = QLabel("购买进度：待启动", progress_banner)
+        self.progress_label.setObjectName("infoBannerText")
         self.progress_label.setWordWrap(True)
-        progress_card.body.addWidget(self.progress_label)
+        pb_lay.addWidget(self.progress_label, 1)
+        progress_card.body.addWidget(progress_banner)
         self.progress_view, self.progress_model = _table(
             progress_card, ("目标窗口", "成功数量", "目标数量", "当前状态"), (88, 88, 128),
         )
-        self.progress_view.setMinimumHeight(150)
+        self.progress_view.setObjectName("v4Table")
+        self.progress_view.setMinimumHeight(132)
         progress_card.body.addWidget(self.progress_view)
         self.content_layout.addWidget(progress_card)
         self.content_layout.addStretch(1)
@@ -190,7 +202,7 @@ class SniperPage(TaskPage):
     def _fit_templates_height(self):
         hdr_h = max(32, self.templates_view.horizontalHeader().height() or 32)
         rows = max(1, self.templates_model.rowCount())
-        total = hdr_h + rows * 72 + 4
+        total = hdr_h + rows * 52 + 4
         self.templates_view.setMinimumHeight(total)
         self.templates_view.setMaximumHeight(total)
 
@@ -269,8 +281,13 @@ class SniperPage(TaskPage):
             btn.hide()
             btn.setParent(None)
             btn.deleteLater()
+        for badge in self._row_status_badges:
+            badge.hide()
+            badge.setParent(None)
+            badge.deleteLater()
         self._row_action_buttons = []
         self._row_delete_buttons = []
+        self._row_status_badges = []
 
     def _sync_templates_table(self, tc):
         entries = self._build_template_entries(tc)
@@ -297,6 +314,17 @@ class SniperPage(TaskPage):
             path_item.setToolTip(str(path or "未标定；点击右侧「标定」或双击行打开标定"))
             op_item = QStandardItem("")
             self.templates_model.appendRow([name_item, thumb_item, status_item, path_item, op_item])
+
+            status_wrap = QWidget(self.templates_view)
+            status_wrap.setObjectName("cellWrap")
+            sl = QHBoxLayout(status_wrap)
+            sl.setContentsMargins(6, 2, 6, 2)
+            sl.setSpacing(0)
+            status_badge = make_badge("未标定", "warn")
+            sl.addWidget(status_badge)
+            sl.addStretch()
+            self._row_status_badges.append(status_badge)
+            self.templates_view.setIndexWidget(self.templates_model.index(row, 2), status_wrap)
 
             wrap = QWidget(self.templates_view)
             wrap.setObjectName("cellWrap")
@@ -389,9 +417,11 @@ class SniperPage(TaskPage):
         item = self.templates_model.item(row, 1)
         item.setIcon(QIcon(QPixmap.fromImage(image)) if image is not None else QIcon())
         item.setText("" if image is not None else "加载中…" if loading else "未标定")
-        self.templates_model.item(row, 2).setText(
-            "已标定" if image is not None else "加载中…" if loading else "未标定",
-        )
+        text = "已标定" if image is not None else "加载中…" if loading else "未标定"
+        tone = "ok" if image is not None else "neutral" if loading else "warn"
+        self.templates_model.item(row, 2).setText(text)
+        if row < len(self._row_status_badges):
+            update_badge(self._row_status_badges[row], text, tone)
 
     @Slot(object)
     def _apply_thumbnails(self, results):

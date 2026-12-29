@@ -4,7 +4,7 @@ import copy
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QBoxLayout, QLabel, QPushButton,
+    QBoxLayout, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
 from ..core import calibration_assets, config as cfg_mod
@@ -142,44 +142,70 @@ class InventoryPanel(_ConfigTaskPage):
 
     def _build_ui(self):
         super()._build_ui()
-        self.cards_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.cards_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom)
         self.cards_layout.setContentsMargins(0, 0, 0, 0)
         self.cards_layout.setSpacing(12)
 
-        # ---- 左卡：队伍快捷控制 ----
-        self.team_mode_seg = ModeSegment(compact=True, parent=self)
+        # ---- 卡片 1：队伍快捷控制 ----
+        team_hdr_host = QWidget(self)
+        team_hdr_host.setObjectName("cleanHost")
+        team_hdr_lay = QHBoxLayout(team_hdr_host)
+        team_hdr_lay.setContentsMargins(0, 0, 0, 0)
+        team_hdr_lay.setSpacing(6)
+        self.team_calibration_button = QPushButton("队伍标定", team_hdr_host)
+        T.set_role(self.team_calibration_button, "rowAction")
+        self.team_calibration_button.setToolTip("打开队伍相关区域与模板标定")
+        self.team_calibration_button.clicked.connect(self._open_team_calibration)
+        self.team_mode_seg = ModeSegment(compact=True, parent=team_hdr_host)
         self.team_mode_seg.mode_changed.connect(lambda dry: self._save_team_mode(not dry))
-        self.team_card = Card("队伍快捷控制", "users", extra_widget=self.team_mode_seg, parent=self)
+        team_hdr_lay.addWidget(self.team_calibration_button)
+        team_hdr_lay.addWidget(self.team_mode_seg)
+        self.team_card = Card("队伍快捷控制", "users", extra_widget=team_hdr_host, parent=self)
 
-        self.team_hint = QLabel("请先在左侧编队中勾选执行角色与全局队长。", self.team_card)
-        self.team_hint.setObjectName("fieldDesc")
+        self.team_banner = QFrame(self.team_card)
+        self.team_banner.setObjectName("infoBanner")
+        tb_lay = QHBoxLayout(self.team_banner)
+        tb_lay.setContentsMargins(12, 8, 12, 8)
+        self.team_hint = QLabel("请先在左侧编队中勾选执行角色与全局队长。", self.team_banner)
+        self.team_hint.setObjectName("infoBannerText")
         self.team_hint.setWordWrap(True)
-        self.team_card.body.addWidget(self.team_hint)
+        tb_lay.addWidget(self.team_hint, 1)
+        self.team_card.body.addWidget(self.team_banner)
 
         self.team_button = QPushButton("一键组队", self.team_card)
         T.set_role(self.team_button, "primary")
-        self.team_button.setMinimumHeight(38)
+        self.team_button.setMinimumHeight(36)
         self.team_button.clicked.connect(lambda: self._start_tool("dungeon"))
         self.disband_button = QPushButton("一键解散", self.team_card)
-        self.disband_button.setMinimumHeight(38)
+        self.disband_button.setMinimumHeight(36)
         self.disband_button.clicked.connect(lambda: self._start_tool("disband"))
-        team_actions = FlowLayout(spacing=8)
-        team_actions.addWidget(self.team_button)
-        team_actions.addWidget(self.disband_button)
+        team_actions = QHBoxLayout()
+        team_actions.setContentsMargins(0, 0, 0, 0)
+        team_actions.setSpacing(10)
+        team_actions.addWidget(self.team_button, 1)
+        team_actions.addWidget(self.disband_button, 1)
         self.team_card.body.addLayout(team_actions)
 
-        self.team_calibration_button = QPushButton("标定（队伍）", self.team_card)
-        T.set_role(self.team_calibration_button, "rowAction")
-        self.team_calibration_button.clicked.connect(self._open_team_calibration)
-        team_calib_row = FlowLayout(spacing=8)
-        team_calib_row.addWidget(self.team_calibration_button)
-        self.team_card.body.addLayout(team_calib_row)
-        self.team_card.body.addStretch(1)
-
-        # ---- 右卡：背包整理与物品规则 ----
-        self.bag_mode_seg = ModeSegment(compact=True, parent=self)
+        # ---- 卡片 2：背包整理与物品规则 ----
+        bag_hdr_host = QWidget(self)
+        bag_hdr_host.setObjectName("cleanHost")
+        bag_hdr_lay = QHBoxLayout(bag_hdr_host)
+        bag_hdr_lay.setContentsMargins(0, 0, 0, 0)
+        bag_hdr_lay.setSpacing(6)
+        self.calibrate_button = QPushButton("背包标定", bag_hdr_host)
+        T.set_role(self.calibrate_button, "rowAction")
+        self.calibrate_button.setToolTip("打开整理背包相关区域与模板标定")
+        self.calibrate_button.clicked.connect(self.open_calibration)
+        self.refresh_button = QPushButton("刷新", bag_hdr_host)
+        T.set_role(self.refresh_button, "rowAction")
+        self.refresh_button.setToolTip("重新读取配置")
+        self.refresh_button.clicked.connect(self.refresh_config)
+        self.bag_mode_seg = ModeSegment(compact=True, parent=bag_hdr_host)
         self.bag_mode_seg.mode_changed.connect(lambda dry: self._save_mode(not dry))
-        self.bag_card = Card("背包整理与物品规则", "box", extra_widget=self.bag_mode_seg, parent=self)
+        bag_hdr_lay.addWidget(self.calibrate_button)
+        bag_hdr_lay.addWidget(self.refresh_button)
+        bag_hdr_lay.addWidget(self.bag_mode_seg)
+        self.bag_card = Card("背包整理与物品规则", "box", extra_widget=bag_hdr_host, parent=self)
 
         self.auto_organize = ToggleSwitch(False, self.bag_card)
         self.auto_organize.setAccessibleName("背包满时自动整理")
@@ -189,47 +215,43 @@ class InventoryPanel(_ConfigTaskPage):
             "背包满时自动整理（全局共享）",
             "所有任务共享此设置；检测到背包满图标时自动触发整理",
             self.auto_organize,
+            with_divider=False,
         ))
 
-        self.organize_button = QPushButton("立即整理背包", self.bag_card)
-        T.set_role(self.organize_button, "primary")
-        self.organize_button.setMinimumHeight(38)
-        self.organize_button.clicked.connect(lambda: self._start_tool("organize_bag"))
-        self.items_button = QPushButton("管理物品清单", self.bag_card)
-        self.items_button.setMinimumHeight(38)
-        self.items_button.clicked.connect(self.open_items)
-        bag_actions = FlowLayout(spacing=8)
-        bag_actions.addWidget(self.organize_button)
-        bag_actions.addWidget(self.items_button)
-        self.bag_card.body.addLayout(bag_actions)
-
+        bag_banner = QFrame(self.bag_card)
+        bag_banner.setObjectName("infoBanner")
+        bb_lay = QVBoxLayout(bag_banner)
+        bb_lay.setContentsMargins(12, 8, 12, 8)
+        bb_lay.setSpacing(6)
+        self.summary = QLabel(bag_banner)
+        self.summary.setObjectName("infoBannerText")
+        self.summary.setWordWrap(True)
+        bb_lay.addWidget(self.summary)
         bag_badges = FlowLayout(spacing=6)
         self.bag_items_badge = make_badge("物品 0 件", "neutral")
         self.bag_region_badge = make_badge("背包区：整窗检测", "neutral")
         self.bag_full_badge = make_badge("满包图标：未标定", "warn")
         for badge in (self.bag_items_badge, self.bag_region_badge, self.bag_full_badge):
             bag_badges.addWidget(badge)
-        self.bag_card.body.addLayout(bag_badges)
+        bb_lay.addLayout(bag_badges)
+        self.bag_card.body.addWidget(bag_banner)
 
-        self.summary = QLabel(self.bag_card)
-        self.summary.setObjectName("fieldDesc")
-        self.summary.setWordWrap(True)
-        self.bag_card.body.addWidget(self.summary)
+        self.organize_button = QPushButton("立即整理背包", self.bag_card)
+        T.set_role(self.organize_button, "primary")
+        self.organize_button.setMinimumHeight(36)
+        self.organize_button.clicked.connect(lambda: self._start_tool("organize_bag"))
+        self.items_button = QPushButton("管理物品清单", self.bag_card)
+        self.items_button.setMinimumHeight(36)
+        self.items_button.clicked.connect(self.open_items)
+        bag_actions = QHBoxLayout()
+        bag_actions.setContentsMargins(0, 0, 0, 0)
+        bag_actions.setSpacing(10)
+        bag_actions.addWidget(self.organize_button, 1)
+        bag_actions.addWidget(self.items_button, 1)
+        self.bag_card.body.addLayout(bag_actions)
 
-        self.calibrate_button = QPushButton("标定（整理背包）", self.bag_card)
-        T.set_role(self.calibrate_button, "rowAction")
-        self.calibrate_button.clicked.connect(self.open_calibration)
-        self.refresh_button = QPushButton("刷新配置", self.bag_card)
-        T.set_role(self.refresh_button, "rowAction")
-        self.refresh_button.clicked.connect(self.refresh_config)
-        bag_calib_row = FlowLayout(spacing=6)
-        bag_calib_row.addWidget(self.calibrate_button)
-        bag_calib_row.addWidget(self.refresh_button)
-        self.bag_card.body.addLayout(bag_calib_row)
-        self.bag_card.body.addStretch(1)
-
-        self.cards_layout.addWidget(self.team_card, 1)
-        self.cards_layout.addWidget(self.bag_card, 1)
+        self.cards_layout.addWidget(self.team_card)
+        self.cards_layout.addWidget(self.bag_card)
         self.tool_groups = [self.team_card, self.bag_card]
         self._edit_controls.extend((
             self.team_button, self.disband_button, self.team_calibration_button,
@@ -239,14 +261,6 @@ class InventoryPanel(_ConfigTaskPage):
         self.content_layout.addLayout(self.cards_layout)
         self.content_layout.addStretch(1)
         self._sync_mode_segments()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, "cards_layout"):
-            direction = (QBoxLayout.Direction.TopToBottom if event.size().width() < 580
-                         else QBoxLayout.Direction.LeftToRight)
-            if self.cards_layout.direction() != direction:
-                self.cards_layout.setDirection(direction)
 
     def _sync_mode_segments(self, enabled=None):
         editable = (not self._busy()) if enabled is None else bool(enabled)
@@ -260,15 +274,20 @@ class InventoryPanel(_ConfigTaskPage):
         super()._set_editable(editable)
         self._sync_mode_segments(enabled=editable)
 
+    def _set_team_banner(self, text: str, tone: str = ""):
+        self.team_hint.setText(text)
+        T.set_tone(self.team_banner, tone)
+        T.set_tone(self.team_hint, tone)
+
     def _update_team_hint(self):
         team_dry = bool(cfg_mod.task_config(self.cfg, "teaming").get("dry_run", True))
         mode_prefix = f"队伍模式：{'演练（仅识别）' if team_dry else '实战（真操作）'} · "
         if self._window_snapshot is None:
-            self.team_hint.setText(mode_prefix + "基于左侧编队勾选的角色与全局队长一键执行。")
+            self._set_team_banner(mode_prefix + "基于左侧编队勾选的角色与全局队长一键执行。", "")
             return
         states, error = self._window_snapshot
         if error:
-            self.team_hint.setText(f"{mode_prefix}窗口检测失败：{error}")
+            self._set_team_banner(f"{mode_prefix}窗口检测失败：{error}", "warn")
             return
         from .role_window_page import target_indices
 
@@ -278,15 +297,15 @@ class InventoryPanel(_ConfigTaskPage):
         cap_hwnd = targets.get("captain_hwnd")
         cap = next((s for s in states if s.hwnd == cap_hwnd), None)
         if not valid_sel:
-            self.team_hint.setText(mode_prefix + "尚未勾选执行角色，请在左侧编队中至少勾选 1 个角色。")
+            self._set_team_banner(mode_prefix + "尚未勾选执行角色，请在左侧编队中至少勾选 1 个角色。", "warn")
         elif cap is None:
-            self.team_hint.setText(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 尚未指定全局队长。")
+            self._set_team_banner(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 尚未指定全局队长。", "warn")
         elif cap.status == "failed":
-            self.team_hint.setText(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 全局队长（{cap.label}）窗口异常。")
+            self._set_team_banner(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 全局队长（{cap.label}）窗口异常。", "warn")
         elif cap.hwnd not in {s.hwnd for s in valid_sel}:
-            self.team_hint.setText(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 全局队长（{cap.label}）未勾选参战。")
+            self._set_team_banner(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 全局队长（{cap.label}）未勾选参战。", "warn")
         else:
-            self.team_hint.setText(mode_prefix + f"基于左侧所选 {len(valid_sel)} 个角色与全局队长（{cap.label}）一键执行。")
+            self._set_team_banner(mode_prefix + f"基于左侧所选 {len(valid_sel)} 个角色与全局队长（{cap.label}）一键执行。", "")
 
     def update_windows(self, states, error=""):
         super().update_windows(states, error)
