@@ -88,10 +88,16 @@ class QtReadabilityTests(unittest.TestCase):
         window.show_page("dungeon")
         page = window.pages["dungeon"]
         self.app.processEvents()
-        self.assertGreater(page.body_scroll.verticalScrollBar().maximum(), 0)
-        page.body_scroll.ensureWidgetVisible(page.calibration_details)
+        bar = page.body_scroll.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        bar.setValue(bar.maximum())
         self.app.processEvents()
-        self.assertGreater(page.body_scroll.verticalScrollBar().value(), 0)
+        self.assertGreater(bar.value(), 0)
+        self.assertTrue(page.calibration_details.isVisible())
+        bottom = page.calibration_details.mapTo(
+            page.body_scroll.viewport(), page.calibration_details.rect().bottomLeft()
+        ).y()
+        self.assertLessEqual(bottom, page.body_scroll.viewport().height())
 
     def test_short_form_labels_do_not_wrap_into_narrow_fragments(self):
         window = self.window()

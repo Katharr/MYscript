@@ -78,6 +78,16 @@ class _ConfigTaskPage(TaskPage):
         self._commit(draft)
         self.refresh_config()
 
+    def is_dry_run(self) -> bool:
+        active = self._start_pending or self._runtime_running()
+        namespace = "teaming" if active and getattr(self, "tool_task", "") in ("dungeon", "disband") else self.TASK_NAME
+        return bool(cfg_mod.task_config(self.cfg, namespace).get("dry_run", True))
+
+    def set_dry_run(self, is_dry: bool) -> None:
+        if self._busy():
+            return
+        self.live_mode.setChecked(not is_dry)
+
     def update_windows(self, states, error=""):
         from .role_window_page import target_indices
 

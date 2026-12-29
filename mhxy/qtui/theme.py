@@ -1,4 +1,4 @@
-"""Qt 的语义色板、控件尺寸与原生勾选框绘制。"""
+"""Qt 4.0 双主题语义色板、控件尺寸与原生勾选框绘制。"""
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPalette, QPen
@@ -12,43 +12,117 @@ SPACE_LG = 24
 BUTTON_HEIGHT = 36
 ROW_HEIGHT = 62
 NAV_WIDTH = 176
-WINDOW_SIZE = (1120, 720)
+FLEET_WIDTH = 240
+TASK_RAIL_WIDTH = 188
+CMD_BAR_HEIGHT = 62
+WINDOW_SIZE = (1380, 820)
 MIN_WINDOW_SIZE = (800, 640)
 LOG_MIN_WIDTH = 260
 LOG_MAX_WIDTH = 800
 LOG_HANDLE_WIDTH = 8
 LOG_PADDING = 12
-SCRIPT_COMFORT_WIDTH = 620
+SCRIPT_COMFORT_WIDTH = 520
+
 TASK_TONES = {
-    "treasure_map": ("#806B35", "#F5F1E8"),
-    "escort": ("#457499", "#EAF1F8"),
-    "secret_realm": ("#877499", "#F1ECF5"),
-    "dungeon": ("#5F8076", "#EAF2EE"),
+    "treasure_map": ("#B45309", "#FEF3C7"),
+    "escort": ("#0369A1", "#E0F2FE"),
+    "secret_realm": ("#6D28D9", "#EDE9FE"),
+    "dungeon": ("#047857", "#D1FAE5"),
+}
+
+TASK_ICON_TONES = {
+    "light": {
+        "daily": ("#2563EB", "#EFF6FF"),
+        "treasure_map": ("#B45309", "#FEF3C7"),
+        "escort": ("#0369A1", "#E0F2FE"),
+        "secret_realm": ("#6D28D9", "#EDE9FE"),
+        "dungeon": ("#047857", "#D1FAE5"),
+        "sniper": ("#BE185D", "#FCE7F3"),
+        "experience": ("#0F766E", "#CCFBF1"),
+        "freeclick": ("#4338CA", "#E0E7FF"),
+        "general": ("#334155", "#E2E8F0"),
+        "tools": ("#334155", "#E2E8F0"),
+    },
+    "dark": {
+        "daily": ("#38BDF8", "#102B3D"),
+        "treasure_map": ("#FBBF24", "#2E230C"),
+        "escort": ("#60A5FA", "#122640"),
+        "secret_realm": ("#C084FC", "#27183B"),
+        "dungeon": ("#34D399", "#0D2B22"),
+        "sniper": ("#F472B6", "#331628"),
+        "experience": ("#2DD4BF", "#0E2D2B"),
+        "freeclick": ("#818CF8", "#1A2142"),
+        "general": ("#CBD5E1", "#202A3A"),
+        "tools": ("#CBD5E1", "#202A3A"),
+    },
 }
 
 PALETTES = {
     "light": dict(
-        BG="#F3F4F6", SIDEBAR="#F3F4F6", SURFACE="#FFFFFF", INPUT="#FFFFFF",
-        BORDER="#D8DCE1", DIVIDER="#E4E7EB", TEXT="#202124", TEXT_DIM="#68717D",
-        ACCENT="#0067C0", ON_ACCENT="#FFFFFF", BUTTON_HOVER="#F0F6FD",
-        SELECTION="#E3EAF3", DISABLED="#68717D", DISABLED_BG="#F3F4F6",
-        SUCCESS="#16794B", WARNING="#996128", ERROR="#BD343B",
-        AUX_SURFACE="#FAFBFD", ROLE_SELECTED="#F0F6FD", ROLE_BORDER="#ADCAE9",
+        # 既有兼容键
+        BG="#EEF2F6", SIDEBAR="#F8FAFC", SURFACE="#FFFFFF", INPUT="#FFFFFF",
+        BORDER="#CBD5E1", DIVIDER="#E2E8F0", TEXT="#0F172A", TEXT_DIM="#475569",
+        ACCENT="#2563EB", ON_ACCENT="#FFFFFF", BUTTON_HOVER="#EFF4FA",
+        SELECTION="#E8F0FE", DISABLED="#64748B", DISABLED_BG="#F1F5F9",
+        SUCCESS="#047857", WARNING="#B45309", ERROR="#B91C1C",
+        AUX_SURFACE="#F3F6FA", ROLE_SELECTED="#F5F9FF", ROLE_BORDER="#2563EB",
+        # UI 4.0 语义扩展令牌
+        BG_APP="#EEF2F6", BG_RAIL="#F8FAFC", BG_SUB="#F3F6FA",
+        BG_CARD="#FFFFFF", BG_CHIP="#F1F5F9", BG_HOVER="#EFF4FA",
+        BORDER_HOVER="#94A3B8", TEXT_SUBTLE="#64748B",
+        ACCENT_HOVER="#1D4ED8", ACCENT_SOFT="#EFF6FF", ACCENT_BORDER="#BFDBFE",
+        OK_BG="#ECFDF5", OK_FG="#047857", OK_BD="#A7F3D0", OK_DOT="#10B981", OK_SOLID="#059669",
+        WARN_BG="#FFFBEB", WARN_FG="#B45309", WARN_BD="#FDE68A", WARN_DOT="#F59E0B", WARN_SOLID="#D97706",
+        ERR_BG="#FEF2F2", ERR_FG="#B91C1C", ERR_BD="#FECACA", ERR_DOT="#EF4444", ERR_SOLID="#DC2626",
+        CMD_DRY_BG="#FFFBEB", CMD_DRY_BD="#FCD34D",
+        CMD_LIVE_BG="#ECFDF5", CMD_LIVE_BD="#6EE7B7",
+        CMD_RUN_BG="#FEF2F2", CMD_RUN_BD="#FCA5A5",
+        SW_OFF="#CBD5E1", CAP_BG="#DBEAFE", CAP_FG="#1E40AF", CAP_BD="#93C5FD",
+        SCROLL_THUMB="#CBD5E1",
     ),
     "dark": dict(
-        BG="#181f2a", SIDEBAR="#1c2532", SURFACE="#222d3d", INPUT="#1b2533",
-        BORDER="#7d8ba0", DIVIDER="#435167", TEXT="#edf2f8", TEXT_DIM="#b8c4d6",
-        ACCENT="#82aaff", ON_ACCENT="#172132", BUTTON_HOVER="#34465f",
-        SELECTION="#354e73", DISABLED="#9cabc0", DISABLED_BG="#293445",
-        SUCCESS="#80d8a6", WARNING="#f2cb75", ERROR="#ffaaa3",
-        AUX_SURFACE="#1b2533", ROLE_SELECTED="#354e73", ROLE_BORDER="#82aaff",
+        # 既有兼容键
+        BG="#0B0F17", SIDEBAR="#111722", SURFACE="#151C28", INPUT="#0E141E",
+        BORDER="#2F3C51", DIVIDER="#222C3C", TEXT="#E6EDF3", TEXT_DIM="#94A3B8",
+        ACCENT="#06B6D4", ON_ACCENT="#041318", BUTTON_HOVER="#1E293B",
+        SELECTION="#142A3A", DISABLED="#64748B", DISABLED_BG="#1B2434",
+        SUCCESS="#34D399", WARNING="#FBBF24", ERROR="#F87171",
+        AUX_SURFACE="#0E141E", ROLE_SELECTED="#132433", ROLE_BORDER="#06B6D4",
+        # UI 4.0 语义扩展令牌
+        BG_APP="#0B0F17", BG_RAIL="#111722", BG_SUB="#0E141E",
+        BG_CARD="#151C28", BG_CHIP="#1B2434", BG_HOVER="#1E293B",
+        BORDER_HOVER="#485B78", TEXT_SUBTLE="#64748B",
+        ACCENT_HOVER="#0891B2", ACCENT_SOFT="#102836", ACCENT_BORDER="#155E75",
+        OK_BG="#0C2922", OK_FG="#34D399", OK_BD="#135244", OK_DOT="#10B981", OK_SOLID="#059669",
+        WARN_BG="#2B200B", WARN_FG="#FBBF24", WARN_BD="#6B4E11", WARN_DOT="#F59E0B", WARN_SOLID="#D97706",
+        ERR_BG="#2D1316", ERR_FG="#F87171", ERR_BD="#6E2329", ERR_DOT="#EF4444", ERR_SOLID="#DC2626",
+        CMD_DRY_BG="#241B0B", CMD_DRY_BD="#785816",
+        CMD_LIVE_BG="#0C241E", CMD_LIVE_BD="#176350",
+        CMD_RUN_BG="#2C1215", CMD_RUN_BD="#7F252C",
+        SW_OFF="#334155", CAP_BG="#3A2C0E", CAP_FG="#FCD34D", CAP_BD="#7C5E1A",
+        SCROLL_THUMB="#334155",
     ),
 }
+
+_CURRENT_APPEARANCE = "light"
 globals().update(PALETTES["light"])
 
 
 class _ThemeEvents(QObject):
     changed = Signal()
+
+
+def current_appearance() -> str:
+    app = QApplication.instance()
+    if app is not None:
+        val = app.property("appearance")
+        if val in PALETTES:
+            return val
+    return _CURRENT_APPEARANCE
+
+
+def current_palette() -> dict:
+    return PALETTES[current_appearance()]
 
 
 def events():
@@ -103,7 +177,6 @@ class _ReadableStyle(QProxyStyle):
     def drawComplexControl(self, control, option, painter, widget=None):
         if control != QStyle.ComplexControl.CC_ScrollBar:
             return super().drawComplexControl(control, option, painter, widget)
-        # 使用原生 subcontrol 几何和命中测试，仅绘制更清楚的轨道、滑块和箭头。
         vertical = option.orientation == Qt.Orientation.Vertical
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -153,7 +226,6 @@ class _ReadableStyle(QProxyStyle):
             return super().drawPrimitive(element, option, painter, widget)
         enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
         group = QPalette.ColorGroup.Active if enabled else QPalette.ColorGroup.Disabled
-        # Item-view 的局部 Highlight 是整行浅选中色，勾选方框仍用主强调色。
         palette = QApplication.instance().palette()
         checked = bool(option.state & (QStyle.StateFlag.State_On | QStyle.StateFlag.State_NoChange))
         border = palette.color(group, QPalette.ColorRole.Highlight if checked else QPalette.ColorRole.Mid)
@@ -193,17 +265,42 @@ class _ReadableStyle(QProxyStyle):
 
 def _style_sheet(font_height):
     content_height = max(BUTTON_HEIGHT - 12, font_height)
-    accent_hover = "#005AA8" if ACCENT == "#0067C0" else QColor(ACCENT).darker(110).name()
+    p = PALETTES[_CURRENT_APPEARANCE]
     return f"""
     QWidget {{ color: {TEXT}; font-family: "{FONT_FAMILY}"; font-size: {FONT_SIZE}px; }}
-    QMainWindow, QWidget#shell {{ background: {BG}; }}
+    QMainWindow, QWidget#shell {{ background: {p['BG_APP']}; }}
     QDialog, QWidget[role="page"] {{ background: {SURFACE}; }}
     QWidget[role="page"] {{ border-radius: 0; }}
-    QWidget#workspace {{ background: {SURFACE}; border-top-left-radius: 9px; }}
+    QWidget#workspace {{ background: {p['BG_APP']}; }}
+
+    /* UI 4.0 四段式主工作台精确对象名作用域 */
+    QFrame#fleetRail {{ background: {p['BG_RAIL']}; border-right: 1px solid {p['DIVIDER']}; }}
+    QFrame#brandBar {{ background: {p['BG_RAIL']}; border-bottom: 1px solid {p['DIVIDER']}; }}
+    QFrame#sysBox {{ background: {p['BG_RAIL']}; border-top: 1px solid {p['DIVIDER']}; }}
+    QFrame#taskRail {{ background: {p['BG_SUB']}; border-right: 1px solid {p['DIVIDER']}; }}
+    QFrame#navSep {{ background: {p['DIVIDER']}; border: none; }}
+    QFrame#cmdBar {{ background: {p['BG_CARD']}; border-bottom: 1px solid {p['DIVIDER']}; }}
+    QScrollArea#cleanScroll, QWidget#cleanHost {{ background: transparent; border: none; }}
+
+    /* UI 4.0 卡片与原子控件（精确对象名，避免污染子控件边框） */
+    QFrame#protoCard {{ background: {p['BG_CARD']}; border: 1px solid {p['DIVIDER']}; border-radius: 10px; }}
+    QFrame#cardHdr {{ border: none; border-bottom: 1px solid {p['DIVIDER']}; background: transparent; }}
+    QWidget#cardBody {{ background: transparent; border: none; }}
+    QFrame#fieldRow {{ border: none; border-bottom: 1px solid {p['DIVIDER']}; background: transparent; }}
+    QFrame#fieldRow[last="true"] {{ border-bottom: none; }}
+    QFrame#modeSeg {{ background: {p['BG_SUB']}; border: 1px solid {p['BORDER']}; border-radius: 8px; }}
+    QFrame#roleCard {{ background: {p['BG_CARD']}; border: 1px solid {p['DIVIDER']}; border-radius: 9px; }}
+    QFrame#roleCard[selected="true"] {{ background: {p['ROLE_SELECTED']}; border: 1px solid {p['ACCENT']}; }}
+    QFrame#roleCard:focus {{ border-color: {p['ACCENT']}; }}
+    QFrame#taskNavItem {{ background: transparent; border: 1px solid transparent; border-radius: 9px; }}
+    QFrame#taskNavItem[active="true"] {{ background: {p['BG_CARD']}; border: 1px solid {p['ACCENT_BORDER']}; }}
+    QFrame#taskNavItem:hover {{ background: {p['BG_HOVER']}; }}
+    QFrame#taskNavItem[active="true"]:hover {{ background: {p['BG_CARD']}; }}
+
     QFrame#navigation, QWidget#navigationBody {{ background: {SIDEBAR}; }}
     QFrame#navigation {{ border-right: 1px solid {DIVIDER}; }}
-    QLabel[role="brand"] {{ font-size: 17px; font-weight: 600; }}
-    QLabel[role="heading"] {{ font-size: 25px; font-weight: 600; }}
+    QLabel[role="brand"] {{ font-size: 16px; font-weight: 700; }}
+    QLabel[role="heading"] {{ font-size: 22px; font-weight: 600; }}
     QLabel[role="section"] {{ font-weight: 600; }}
     QLabel[role="muted"] {{ color: {TEXT_DIM}; }}
     QLabel[tone="success"] {{ color: {SUCCESS}; }}
@@ -211,13 +308,25 @@ def _style_sheet(font_height):
     QLabel[tone="error"] {{ color: {ERROR}; }}
     QPushButton, QToolButton {{
         min-height: {content_height}px; padding: 5px 12px;
-        border: 1px solid {BORDER}; border-radius: 5px; background: {SURFACE};
+        border: 1px solid {BORDER}; border-radius: 6px; background: {SURFACE};
     }}
-    QPushButton:hover, QToolButton:hover {{ background: {BUTTON_HOVER}; }}
+    QPushButton:hover, QToolButton:hover {{ background: {BUTTON_HOVER}; border-color: {p['BORDER_HOVER']}; }}
     QPushButton:focus, QToolButton:focus {{ border-color: {ACCENT}; }}
-    QPushButton[role="primary"] {{ background: {ACCENT}; color: {ON_ACCENT}; border-color: {ACCENT}; }}
-    QPushButton[role="primary"]:hover {{ background: {accent_hover}; }}
-    QPushButton[role="danger"] {{ color: {ERROR}; border-color: {ERROR}; }}
+    QPushButton[role="primary"] {{ background: {ACCENT}; color: {ON_ACCENT}; border-color: {ACCENT}; font-weight: 600; }}
+    QPushButton[role="primary"]:hover {{ background: {p['ACCENT_HOVER']}; border-color: {p['ACCENT_HOVER']}; }}
+    QPushButton[role="danger"] {{ background: {p['ERR_BG']}; color: {p['ERR_FG']}; border-color: {p['ERR_BD']}; font-weight: 600; }}
+    QPushButton[role="danger"]:hover:enabled {{ background: {p['ERR_SOLID']}; color: #FFFFFF; border-color: {p['ERR_SOLID']}; }}
+    QPushButton[role="dangerSolid"] {{ background: {p['ERR_SOLID']}; color: #FFFFFF; border: 1px solid {p['ERR_SOLID']}; font-weight: 700; }}
+    QPushButton[role="ghost"] {{ background: transparent; color: {TEXT_DIM}; border: 1px solid transparent; padding: 3px 8px; min-height: 24px; }}
+    QPushButton[role="ghost"]:hover:enabled {{ background: {p['BG_CHIP']}; color: {TEXT}; border-color: {DIVIDER}; }}
+    QPushButton[role="sysNav"] {{
+        text-align: left; background: transparent; color: {TEXT_DIM};
+        border: 1px solid transparent; border-radius: 7px; padding: 6px 10px; min-height: 22px; font-weight: 500;
+    }}
+    QPushButton[role="sysNav"]:hover {{ background: {p['BG_HOVER']}; color: {TEXT}; }}
+    QPushButton[role="sysNav"]:checked {{
+        background: {p['ACCENT_SOFT']}; color: {ACCENT}; border: 1px solid {p['ACCENT_BORDER']}; font-weight: 700;
+    }}
     QPushButton[role="navigation"] {{ text-align: left; border-color: transparent; background: transparent; }}
     QPushButton[role="navigation"]:hover {{ background: {BUTTON_HOVER}; }}
     QPushButton[role="navigation"]:checked, QPushButton[role="profile"]:checked {{
@@ -225,7 +334,7 @@ def _style_sheet(font_height):
     }}
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
         min-height: {content_height}px; padding: 5px 10px;
-        border: 1px solid {BORDER}; border-radius: 5px; background: {INPUT};
+        border: 1px solid {BORDER}; border-radius: 6px; background: {INPUT};
         selection-background-color: {ACCENT}; selection-color: {ON_ACCENT};
     }}
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {ACCENT}; }}
@@ -250,16 +359,16 @@ def _style_sheet(font_height):
         selection-background-color: {SELECTION}; selection-color: {TEXT};
         alternate-background-color: {BG}; gridline-color: {DIVIDER};
     }}
-    QTextBrowser, QPlainTextEdit {{ padding: 8px; border-radius: 5px; }}
-    QWidget#logSidebar {{ background: {AUX_SURFACE}; border-radius: 0; border-left: 1px solid {DIVIDER}; }}
-    QWidget#logSidebar QPlainTextEdit {{ border: none; padding: 0; }}
-    QWidget#logSidebar QToolButton, QWidget#logSidebar QPushButton {{ padding: 5px 6px; }}
+    QTextBrowser, QPlainTextEdit {{ padding: 8px; border-radius: 6px; }}
+    QWidget#logSidebar {{ background: {p['BG_CARD']}; border-radius: 0; border-left: 1px solid {DIVIDER}; }}
+    QWidget#logSidebar QPlainTextEdit {{ border: none; padding: 0; background: {p['BG_CARD']}; }}
+    QWidget#logSidebar QToolButton, QWidget#logSidebar QPushButton {{ padding: 4px 7px; min-height: 24px; }}
     QSplitter#logSplitter::handle {{ background: {BG}; }}
     QSplitter#logSplitter::handle:hover {{ background: {DIVIDER}; }}
     QToolButton#logRailButton {{ padding: 6px 2px; }}
     QTableView::item {{ padding: 6px; }}
     QHeaderView::section {{
-        background: {SIDEBAR}; color: {TEXT_DIM}; padding: 8px;
+        background: {p['BG_SUB']}; color: {TEXT_DIM}; padding: 8px;
         border: none; border-bottom: 1px solid {DIVIDER};
     }}
     QListWidget::item {{ min-height: 26px; padding: 8px 10px; border-bottom: 1px solid {DIVIDER}; }}
@@ -268,11 +377,11 @@ def _style_sheet(font_height):
     QScrollArea {{ border: none; background: transparent; }}
     QWidget#taskBody, QWidget#activityBody, QWidget#sniperBody,
     QWidget#settingsBody, QWidget#windowBody, QWidget#profileBody {{ background: {SURFACE}; }}
-    QFrame#toolGroup {{ background: {SURFACE}; border: 1px solid {DIVIDER}; border-radius: 7px; }}
+    QFrame#toolGroup {{ background: {SURFACE}; border: 1px solid {DIVIDER}; border-radius: 8px; }}
     QFrame#activityCard {{ background: {SURFACE}; border: 1px solid {DIVIDER}; border-radius: 8px; }}
-    QScrollArea#roleStrip, QWidget#roleStripBody {{ background: {SURFACE}; }}
-    QFrame#roleItem {{ background: {AUX_SURFACE}; border: 1px solid {DIVIDER}; border-radius: 6px; }}
-    QFrame#roleItem[selected="true"] {{ border-color: {ROLE_BORDER}; background: {ROLE_SELECTED}; }}
+    QScrollArea#roleStrip, QWidget#roleStripBody {{ background: transparent; border: none; }}
+    QFrame#roleItem {{ background: {p['BG_CARD']}; border: 1px solid {DIVIDER}; border-radius: 9px; }}
+    QFrame#roleItem[selected="true"] {{ border-color: {p['ACCENT']}; background: {p['ROLE_SELECTED']}; }}
     QFrame#roleItem:focus {{ border-color: {ACCENT}; }}
     QFrame#roleItem QCheckBox[role="captain"] {{ font-size: 11px; }}
     QFrame#roleItem QCheckBox {{ min-height: 24px; spacing: 5px; padding: 0; }}
@@ -281,19 +390,19 @@ def _style_sheet(font_height):
         color: {DISABLED}; background: {DISABLED_BG}; border-color: {DIVIDER};
     }}
     QCheckBox:disabled {{ color: {DISABLED}; }}
-    QPushButton[role="link"], QToolButton[role="link"] {{ border: 1px solid transparent; background: transparent; padding: 2px 8px; min-height: 24px; }}
-    QPushButton[role="toolbar"] {{ color: {TEXT}; padding: 2px 8px; min-height: 24px; }}
-    QPushButton[role="toolbar"]:checked {{ color: {ACCENT}; background: {SELECTION}; border-color: {ACCENT}; }}
+    QPushButton[role="link"], QToolButton[role="link"] {{ border: 1px solid transparent; background: transparent; padding: 2px 6px; min-height: 22px; }}
+    QPushButton[role="toolbar"] {{ color: {TEXT}; padding: 3px 9px; min-height: 26px; }}
+    QPushButton[role="toolbar"]:checked {{ color: {ACCENT}; background: {p['ACCENT_SOFT']}; border-color: {p['ACCENT_BORDER']}; font-weight: 600; }}
     QPushButton:pressed, QToolButton:pressed {{ background: {SELECTION}; }}
-    QPushButton[role="link"] {{ color: {ACCENT}; }}
+    QPushButton[role="link"] {{ color: {ACCENT}; font-weight: 600; }}
     QPushButton[role="toolbar"]:hover, QPushButton[role="link"]:hover {{ background: {BUTTON_HOVER}; }}
     QPushButton[role="toolbar"]:focus, QPushButton[role="link"]:focus {{ border-color: {ACCENT}; }}
     QLabel[role="avatar"] {{ background: {SELECTION}; color: {TEXT_DIM}; border-radius: 4px; font-size: 17px; }}
-    QListWidget#dailySteps {{ border: 1px solid {DIVIDER}; border-radius: 7px; background: {SURFACE}; }}
+    QListWidget#dailySteps {{ border: 1px solid {DIVIDER}; border-radius: 8px; background: {SURFACE}; }}
     QListWidget#dailySteps::item {{ padding: 0; border-bottom: 1px solid {DIVIDER}; }}
     QTabBar#taskTabs {{ background: {SURFACE}; }}
     QTabBar#taskTabs::tab {{ background: transparent; padding: 10px 14px; border: none; }}
-    QTabBar#taskTabs::tab:selected {{ color: {ACCENT};  }}
+    QTabBar#taskTabs::tab:selected {{ color: {ACCENT}; }}
     QTabBar#taskTabs::tab:focus {{ background: {SELECTION}; }}
     QTabBar#taskTabs::tab:disabled {{ color: {DISABLED}; }}
     QStatusBar {{ background: {SIDEBAR}; color: {TEXT_DIM}; border-top: 1px solid {DIVIDER}; }}
@@ -303,14 +412,15 @@ def _style_sheet(font_height):
 
 
 def apply_theme(app: QApplication, appearance="light") -> None:
+    global _CURRENT_APPEARANCE
     appearance = "light" if appearance == "light" else "dark"
+    _CURRENT_APPEARANCE = appearance
     globals().update(PALETTES[appearance])
     if not hasattr(app, "_mhxy_readable_style"):
         app._mhxy_readable_style = _ReadableStyle(QStyleFactory.create("Fusion"))
         app.setStyle(app._mhxy_readable_style)
     font = QFont(FONT_FAMILY)
     font.setPixelSize(FONT_SIZE)
-    # Small CJK glyphs must use outline antialiasing rather than hinted bitmap strikes.
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     app.setFont(font)

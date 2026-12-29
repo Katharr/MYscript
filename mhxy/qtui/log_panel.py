@@ -11,7 +11,7 @@ import re
 from PySide6.QtCore import QEvent, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
-    QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QApplication, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 from .widgets import ComboBox as QComboBox, set_field_width
@@ -77,6 +77,13 @@ class LogPanel(QWidget):
         self.clear_button = QPushButton("清空", self)
         self.clear_button.clicked.connect(self.clear)
         header.addWidget(self.clear_button)
+        self.copy_button = QPushButton("复制", self)
+        self.copy_button.setToolTip("复制当前日志文本到剪贴板")
+        self.copy_button.clicked.connect(self.copy_all)
+        if sidebar:
+            header.insertWidget(header.indexOf(self.clear_button), self.copy_button)
+        else:
+            self.copy_button.hide()
 
         self.text_edit = QPlainTextEdit(self)
         self.text_edit.setReadOnly(True)
@@ -428,3 +435,8 @@ class LogPanel(QWidget):
         if self._dirty:
             self._render()
         return self.text_edit.toPlainText()
+
+    def copy_all(self):
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.toPlainText())

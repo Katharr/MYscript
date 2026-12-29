@@ -39,16 +39,18 @@ class QtShellTests(unittest.TestCase):
         self.assertEqual(list(self.window.pages), ["role_window"])
         self.assertEqual(self.window.stack.count(), 1)
         for key, _ in self.window.NAV:
-            QTest.mouseClick(self.window.nav_buttons[key], Qt.MouseButton.LeftButton)
-            selected = "treasure_map" if key == "tasks" else key
-            self.assertEqual(self.window.current_page, selected)
-            self.assertIs(self.window.stack.currentWidget(), self.window.pages[selected])
+            nav = self.window.nav_buttons[key]
+            if hasattr(nav, "click"):
+                nav.click()
+            else:
+                QTest.mouseClick(nav, Qt.MouseButton.LeftButton)
+            self.assertEqual(self.window.current_page, key)
+            self.assertIs(self.window.stack.currentWidget(), self.window.pages[key])
             self.assertEqual([k for k, b in self.window.nav_buttons.items() if b.isChecked()], [key])
         original_pages = dict(self.window.pages)
         for key, _ in reversed(self.window.NAV):
             self.window.show_page(key)
-            selected = "treasure_map" if key == "tasks" else key
-            self.assertIs(self.window.pages[selected], original_pages[selected])
+            self.assertIs(self.window.pages[key], original_pages[key])
         self.assertEqual(self.window.stack.count(), len(self.window.NAV))
 
     def test_unknown_page_does_not_change_selection(self):

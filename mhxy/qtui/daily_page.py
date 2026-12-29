@@ -218,10 +218,9 @@ class DailyPage(TaskPage):
         T.set_role(self.order_button, "link")
         self.order_button.toggled.connect(actions_widget.setVisible)
         self.steps_list.itemActivated.connect(lambda *_: self._configure_step())
-        time_row = QHBoxLayout()
+        time_row = FlowLayout()
         time_row.addWidget(QLabel("整体时间上限", self))
         time_row.addWidget(self.time_limit)
-        time_row.addStretch()
         time_row.addWidget(self.order_button)
         self.content_layout.addLayout(time_row)
         self.summary_label = QLabel("尚未检查", self)
@@ -240,13 +239,20 @@ class DailyPage(TaskPage):
         super().refresh_config()
         self.mode_label.setText("沿用子任务模式")
         tc = cfg_mod.task_config(self.cfg, self.TASK_NAME)
+        prev_item = self.steps_list.currentItem()
+        prev_task = prev_item.data(Qt.ItemDataRole.UserRole) if prev_item is not None else None
         self.steps_list.blockSignals(True)
         self.steps_list.clear()
+        restored_row = -1
         for step in normalize_steps(tc.get("steps", [])):
             item = QListWidgetItem(self.steps_list)
             item.setData(Qt.ItemDataRole.UserRole, step["task"])
             item.setFlags((item.flags() | Qt.ItemFlag.ItemIsUserCheckable) & ~Qt.ItemFlag.ItemIsDropEnabled)
             item.setCheckState(Qt.CheckState.Checked if step["enabled"] else Qt.CheckState.Unchecked)
+            if step["task"] == prev_task:
+                restored_row = self.steps_list.count() - 1
+        if restored_row >= 0:
+            self.steps_list.setCurrentRow(restored_row)
         self.steps_list.blockSignals(False)
         self.steps_list.setFixedHeight(self.steps_list.count() * max(T.ROW_HEIGHT, self.steps_list.fontMetrics().height() + 24) + 2)
         self.time_limit.setValue(float(tc.get("loop", {}).get("time_limit_min", 0) or 0))

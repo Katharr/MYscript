@@ -1,13 +1,15 @@
 """可换行工具栏、表单规范与有界的列表尺寸；只负责展示。"""
 
-from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLayout, QLineEdit, QSizePolicy, QSpinBox, QTableView, QToolButton, QWidget,
+    QAbstractButton, QAbstractSpinBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
+    QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QPushButton, QSizePolicy,
+    QSpinBox, QTableView, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import theme as T
+from .icons import svg_pixmap
 
 
 FIELD_WIDTHS = {
@@ -316,3 +318,368 @@ class TableView(QTableView):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_columns()
+
+
+# ==============================================================================
+# UI 4.0 抗锯齿自绘原子控件与视图清理工具
+# ==============================================================================
+def clear_layout_widgets(layout: QLayout) -> None:
+    """销毁旧视图前同步 hide + setParent(None) 再 deleteLater，杜绝切页残影。"""
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        elif item.layout() is not None:
+            clear_layout_widgets(item.layout())
+
+
+class ToggleSwitch(QAbstractButton):
+    """抗锯齿圆角胶囊 Switch（36×20）。"""
+
+    def __init__(self, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(36, 20)
+        self._pal = T.current_palette()
+        T.events().changed.connect(self._sync_palette)
+
+    def _sync_palette(self):
+        self._pal = T.current_palette()
+        self.update()
+
+    def set_palette_dict(self, pal: dict):
+        self._pal = pal
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(36, 20)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not self.isEnabled():
+            p.setOpacity(0.45)
+        track = QColor(self._pal["ACCENT"] if self.isChecked() else self._pal["SW_OFF"])
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(QRectF(0, 0, 36, 20), 10, 10)
+        knob_x = 18.0 if self.isChecked() else 2.0
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QRectF(knob_x, 2.0, 16.0, 16.0))
+        p.end()
+
+
+class StatusDot(QWidget):
+    """带柔和光晕的状态圆点。"""
+
+    def __init__(self, size: int = 8, color: str = "#10B981", parent=None):
+        super().__init__(parent)
+        self._size = size
+        self._color = color
+        self.setFixedSize(size + 4, size + 4)
+
+    def set_color(self, color: str):
+        if self._color != color:
+            self._color = color
+            self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = QColor(self._color)
+        halo = QColor(c)
+        halo.setAlpha(48)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(QRectF(0, 0, self._size + 4, self._size + 4))
+        p.setBrush(c)
+        p.drawEllipse(QRectF(2, 2, self._size, self._size))
+        p.end()
+
+
+def make_badge(text: str, tone: str = "neutral", pal: dict | None = None) -> QLabel:
+    """圆角状态胶囊标签。"""
+    p = pal if pal is not None else T.current_palette()
+    lbl = QLabel(text)
+    if tone == "ok":
+        bg, fg, bd = p["OK_BG"], p["OK_FG"], p["OK_BD"]
+    elif tone == "warn":
+        bg, fg, bd = p["WARN_BG"], p["WARN_FG"], p["WARN_BD"]
+    elif tone == "err":
+        bg, fg, bd = p["ERR_BG"], p["ERR_FG"], p["ERR_BD"]
+    elif tone == "info":
+        bg, fg, bd = p["ACCENT_SOFT"], p["ACCENT"], p["ACCENT_BORDER"]
+    else:
+        bg, fg, bd = p["BG_CHIP"], p["TEXT_DIM"], p["DIVIDER"]
+    lbl.setStyleSheet(
+        f"background:{bg}; color:{fg}; border:1px solid {bd}; "
+        f"border-radius:10px; padding:2px 8px; font-size:12px; font-weight:600;"
+    )
+    lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+    return lbl
+
+
+class ModeSegment(QFrame):
+    """演练（琥珀）/ 实战（翡翠）双态分段拨杆。"""
+
+    mode_changed = Signal(bool)  # True = dry_run, False = live
+
+    def __init__(self, compact: bool = False, parent=None):
+        super().__init__(parent)
+        self.compact = compact
+        self._is_dry = True
+        self._pal = T.current_palette()
+        self.setObjectName("modeSeg")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(3, 3, 3, 3)
+        lay.setSpacing(2)
+        self.btn_dry = QPushButton("演练" if compact else "演练（仅识别）", self)
+        self.btn_live = QPushButton("实战" if compact else "实战（真操作）", self)
+        for b in (self.btn_dry, self.btn_live):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFlat(True)
+            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.btn_dry.clicked.connect(lambda: self._emit(True))
+        self.btn_live.clicked.connect(lambda: self._emit(False))
+        lay.addWidget(self.btn_dry)
+        lay.addWidget(self.btn_live)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.update_state(True, self._pal, True)
+
+    def _emit(self, dry: bool):
+        if self.isEnabled() and dry != self._is_dry:
+            self.mode_changed.emit(dry)
+
+    def update_state(self, is_dry: bool, pal: dict | None = None, enabled: bool = True):
+        self._is_dry = bool(is_dry)
+        self._pal = pal if pal is not None else T.current_palette()
+        self.setEnabled(enabled)
+        p = self._pal
+        self.setStyleSheet(
+            f"QFrame#modeSeg {{ background:{p['BG_SUB']}; border:1px solid {p['BORDER']}; border-radius:8px; }}"
+        )
+        pad = "3px 10px" if self.compact else "5px 12px"
+        base = f"border:none; border-radius:6px; padding:{pad}; min-height:20px; font-size:12px; font-weight:600;"
+        if self._is_dry:
+            self.btn_dry.setStyleSheet(f"{base} background:{p['WARN_SOLID']}; color:#FFFFFF;")
+            self.btn_live.setStyleSheet(f"{base} background:transparent; color:{p['TEXT_DIM']};")
+        else:
+            self.btn_dry.setStyleSheet(f"{base} background:transparent; color:{p['TEXT_DIM']};")
+            self.btn_live.setStyleSheet(f"{base} background:{p['OK_SOLID']}; color:#FFFFFF;")
+
+
+class RoleCheckBox(QWidget):
+    """自绘抗锯齿圆角勾选框。"""
+
+    def __init__(self, checked: bool = False, pal: dict | None = None, parent=None):
+        super().__init__(parent)
+        self._checked = bool(checked)
+        self._pal = pal if pal is not None else T.current_palette()
+        self.setFixedSize(18, 18)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def set_state(self, checked: bool, pal: dict | None = None):
+        self._checked = bool(checked)
+        if pal is not None:
+            self._pal = pal
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(1, 1, 16, 16)
+        if self._checked:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self._pal["ACCENT"]))
+            p.drawRoundedRect(r, 4, 4)
+            pen = QPen(QColor(self._pal["ON_ACCENT"]), 2.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            path = QPainterPath(QPointF(4.6, 9.2))
+            path.lineTo(7.6, 12.2)
+            path.lineTo(13.4, 5.8)
+            p.drawPath(path)
+        else:
+            p.setPen(QPen(QColor(self._pal["BORDER"]), 1.5))
+            p.setBrush(QColor(self._pal["BG_CARD"]))
+            p.drawRoundedRect(r, 4, 4)
+        p.end()
+
+
+class Card(QFrame):
+    """统一圆角卡片容器（标题条 + 内容体）。"""
+
+    def __init__(self, title: str, icon_name: str, pal: dict | None = None,
+                 extra_widget: QWidget | None = None, parent=None):
+        super().__init__(parent)
+        p = pal if pal is not None else T.current_palette()
+        self.setObjectName("protoCard")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        hdr = QFrame(self)
+        hdr.setObjectName("cardHdr")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(16, 11, 16, 11)
+        hl.setSpacing(8)
+        ico = QLabel(hdr)
+        ico.setPixmap(svg_pixmap(icon_name, p["ACCENT"], 16))
+        ico.setStyleSheet("border:none; background:transparent;")
+        ttl = QLabel(title, hdr)
+        ttl.setStyleSheet(f"color:{p['TEXT']}; font-size:13.5px; font-weight:700; border:none; background:transparent;")
+        hl.addWidget(ico)
+        hl.addWidget(ttl)
+        hl.addStretch()
+        if extra_widget is not None:
+            hl.addWidget(extra_widget)
+        root.addWidget(hdr)
+
+        body_host = QWidget(self)
+        body_host.setObjectName("cardBody")
+        self.body = QVBoxLayout(body_host)
+        self.body.setContentsMargins(16, 14, 16, 14)
+        self.body.setSpacing(10)
+        root.addWidget(body_host)
+
+
+def field_row(title: str, desc: str, control: QWidget,
+              pal: dict | None = None, with_divider: bool = True) -> QFrame:
+    """标准卡片内表单行（标题 + 说明 + 右侧控件）。"""
+    p = pal if pal is not None else T.current_palette()
+    row = QFrame()
+    row.setObjectName("fieldRow")
+    row.setProperty("last", "false" if with_divider else "true")
+    hl = QHBoxLayout(row)
+    hl.setContentsMargins(0, 6, 0, 10 if with_divider else 4)
+    hl.setSpacing(12)
+    left = QVBoxLayout()
+    left.setSpacing(2)
+    t = QLabel(title, row)
+    t.setStyleSheet(f"color:{p['TEXT']}; font-size:13px; font-weight:600; border:none; background:transparent;")
+    d = QLabel(desc, row)
+    d.setWordWrap(True)
+    d.setStyleSheet(f"color:{p['TEXT_DIM']}; font-size:12px; border:none; background:transparent;")
+    left.addWidget(t)
+    left.addWidget(d)
+    hl.addLayout(left, 1)
+    hl.addWidget(control)
+    return row
+
+
+class TaskNavItem(QFrame):
+    """醒目纵向作战任务行（4px 选中竖条 + 30×30 图标盒 + 标题 + 摘要副标 + 就绪灯）。"""
+
+    clicked = Signal(str)
+
+    def __init__(self, key: str, title: str, subtitle: str = "", parent=None):
+        super().__init__(parent)
+        self.key = key
+        self.title = title
+        self.default_sub = subtitle
+        self._active = False
+        self.setObjectName("taskNavItem")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFixedHeight(52)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 10, 0)
+        outer.setSpacing(7)
+
+        self.indicator = QFrame(self)
+        self.indicator.setFixedWidth(4)
+        outer.addWidget(self.indicator)
+
+        self.icon_box = QLabel(self)
+        self.icon_box.setFixedSize(28, 28)
+        self.icon_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        outer.addWidget(self.icon_box)
+
+        txt = QVBoxLayout()
+        txt.setContentsMargins(0, 0, 0, 0)
+        txt.setSpacing(1)
+        self.title_lbl = QLabel(title, self)
+        self.sub_lbl = QLabel(subtitle, self)
+        txt.addWidget(self.title_lbl)
+        txt.addWidget(self.sub_lbl)
+        outer.addLayout(txt, 1)
+
+        self.dot = StatusDot(7, parent=self)
+        outer.addWidget(self.dot)
+        for lbl in (self.icon_box, self.title_lbl, self.sub_lbl, self.dot):
+            lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def isChecked(self) -> bool:
+        return self._active
+
+    def setChecked(self, active: bool) -> None:
+        self._active = bool(active)
+        self.setProperty("active", "true" if self._active else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def click(self) -> None:
+        if self.isEnabled():
+            self.clicked.emit(self.key)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self.clicked.emit(self.key)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if self.isEnabled() and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit(self.key)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def update_view(self, active: bool, sub_text: str, dot_tone: str,
+                    locked: bool, pal: dict | None = None, theme: str | None = None):
+        p = pal if pal is not None else T.current_palette()
+        th = theme if theme in T.TASK_ICON_TONES else T.current_appearance()
+        self._active = bool(active)
+        self.setEnabled(not locked or self._active)
+        self.setProperty("active", "true" if self._active else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.indicator.setStyleSheet(
+            f"background:{p['ACCENT'] if self._active else 'transparent'}; border-radius:2px; border:none;"
+        )
+        ink, fill = T.TASK_ICON_TONES[th].get(self.key, (p["ACCENT"], p["ACCENT_SOFT"]))
+        self.icon_box.setPixmap(svg_pixmap(self.key, ink, 15))
+        self.icon_box.setStyleSheet(f"background:{fill}; border-radius:7px; border:none;")
+        self.title_lbl.setText(self.title)
+        self.title_lbl.setStyleSheet(
+            f"color:{p['ACCENT'] if self._active else p['TEXT']}; font-size:13px; "
+            f"font-weight:{'700' if self._active else '600'}; border:none; background:transparent;"
+        )
+        sub_color = (
+            p["OK_FG"] if dot_tone == "live"
+            else p["WARN_FG"] if dot_tone == "warn"
+            else p["ERR_FG"] if dot_tone == "err"
+            else p["TEXT_DIM"]
+        )
+        self.sub_lbl.setText(sub_text)
+        self.sub_lbl.setStyleSheet(
+            f"color:{sub_color}; font-size:12px; font-weight:500; border:none; background:transparent;"
+        )
+        dot_hex = {
+            "ok": p["OK_DOT"], "live": p["OK_DOT"],
+            "warn": p["WARN_DOT"], "err": p["ERR_DOT"],
+        }.get(dot_tone, p["TEXT_SUBTLE"])
+        self.dot.set_color(dot_hex)
+        self.setAccessibleName(f"{self.title}，{sub_text}")
+        self.setToolTip(f"{self.title} · {sub_text}")

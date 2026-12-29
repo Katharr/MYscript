@@ -127,37 +127,27 @@ class SharedSelectionTests(unittest.TestCase):
 
     def test_compact_cards_leave_space_and_scroll_only_when_needed_after_resize(self):
         strip = self.window.role_strip
-        states = [WindowState(101 + i, f"示例角色{i + 1}", "ready") for i in range(5)]
+        states = [WindowState(101 + i, f"示例角色{i + 1}", "ready") for i in range(12)]
 
         def layout(width, count):
-            self.window.resize(width, 720)
+            self.window.resize(width, 680)
             self.window._apply_windows(states[:count], "")
             for _ in range(4):
                 self.app.processEvents()
 
         layout(800, 2)
         first, second = strip.items[101], strip.items[102]
-        widths = [first.width(), second.width()]
-        self.assertEqual(widths[0], widths[1])
-        self.assertLess(second.geometry().right(), strip.viewport().width() * .75)
-        self.assertEqual(strip.horizontalScrollBar().maximum(), 0)
-        compact_height = strip.height()
-        layout(800, 3)
-        self.assertGreater(strip.horizontalScrollBar().maximum(), 0)
-        self.assertGreater(strip.height(), compact_height)
-        layout(800, 5)
-        self.assertGreater(strip.horizontalScrollBar().maximum(), 0)
-        self.assertGreater(strip.height(), compact_height)
-        strip.horizontalScrollBar().setValue(strip.horizontalScrollBar().maximum())
-        self.assertLessEqual(strip.widget().mapTo(strip.viewport(), strip.items[105].geometry().bottomRight()).x(), strip.viewport().width())
-        layout(1120, 5)
-        # 角色条位于左侧工作区；空间不足时滚动，不压缩角色卡。
-        self.assertAlmostEqual(self.window.log_panel.width(), self.window.log_workspace.width()/3, delta=3)
-        self.assertGreater(strip.horizontalScrollBar().maximum(), 0)
-        self.assertEqual([strip.items[h].width() for h in (101, 102)], widths)
-        layout(1440, 5)
-        self.assertGreater(strip.horizontalScrollBar().maximum(), 0)
-        self.assertEqual([strip.items[h].width() for h in (101, 102)], widths)
+        self.assertEqual(first.width(), second.width())
+        self.assertGreater(second.y(), first.y())
+        self.assertEqual(strip.horizontalScrollBarPolicy(), Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.assertEqual(strip.verticalScrollBar().maximum(), 0)
+        layout(800, 12)
+        self.assertGreater(strip.verticalScrollBar().maximum(), 0)
+        strip.verticalScrollBar().setValue(strip.verticalScrollBar().maximum())
+        self.assertLessEqual(
+            strip.widget().mapTo(strip.viewport(), strip.items[112].geometry().bottomRight()).y(),
+            strip.viewport().height(),
+        )
         for item in strip.items.values():
             self.assertTrue(item.rect().contains(item.activity.geometry()))
             self.assertFalse(item.activity.geometry().intersects(item.captain.geometry()))

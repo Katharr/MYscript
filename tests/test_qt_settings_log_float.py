@@ -16,7 +16,7 @@ from PySide6.QtTest import QSignalSpy
 from mhxy.core import config as cfg_mod
 from mhxy.core.runner import TaskRunner
 from mhxy.core.runtime import RuntimeService
-from mhxy.qtui import shortcuts
+from mhxy.qtui import shortcuts, theme as T
 from mhxy.qtui.float_log import FloatLogWindow
 from mhxy.qtui.log_panel import LogPanel
 from mhxy.qtui.main import get_application
@@ -138,7 +138,8 @@ class QtSettingsLogFloatTests(unittest.TestCase):
         window.show_page("settings")
         settings.appearance.setCurrentIndex(settings.appearance.findData("dark"))
         self.assertTrue(settings.save())
-        self.assertEqual(window.role_page.palette().color(QPalette.ColorRole.Window).name(), "#222d3d")
+        self.assertEqual(window.role_page.palette().color(QPalette.ColorRole.Window).name(),
+                         T.PALETTES["dark"]["SURFACE"].lower())
         settings.appearance.setCurrentIndex(settings.appearance.findData(original_appearance))
         self.assertTrue(settings.save())
         self.assertEqual(window.role_page.palette().color(QPalette.ColorRole.Window), original_color)

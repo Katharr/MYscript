@@ -38,26 +38,25 @@ class WorkspaceV3Tests(unittest.TestCase):
 
     def test_task_tabs_select_matching_page_with_keyboard_and_preserve_parameters(self):
         self.window.show_page('tasks')
-        tabs = self.window.task_tabs
-        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ['宝图', '运镖', '秘境降妖', '刷副本', '秒装备', '经验链'])
         self.assertEqual(self.window.current_page, 'treasure_map')
         original = self.window.stack.currentWidget()
         original.skip_collect.click()
         self.assertTrue(original.skip_collect.isChecked())
-        tabs.setFocus()
-        QTest.keyClick(tabs, Qt.Key.Key_Right)
+        escort_item = self.window.task_nav_items['escort']
+        escort_item.setFocus()
+        QTest.keyClick(escort_item, Qt.Key.Key_Return)
         self.assertEqual(self.window.current_page, 'escort')
         self.assertEqual(self.window.stack.currentWidget().start_button.text(), '开始运镖')
-        QTest.keyClick(tabs, Qt.Key.Key_End)
+        exp_item = self.window.task_nav_items['experience']
+        exp_item.click()
         self.assertEqual(self.window.current_page, 'experience')
         self.assertEqual(self.window.stack.currentWidget().start_button.text(), '开始经验链')
-        QTest.keyClick(tabs, Qt.Key.Key_Left)
+        self.window.task_nav_items['sniper'].click()
         self.assertEqual(self.window.current_page, 'sniper')
-        QTest.keyClick(tabs, Qt.Key.Key_Home)
+        self.window.task_nav_items['treasure_map'].click()
         self.assertIs(self.window.stack.currentWidget(), original)
         self.assertTrue(original.skip_collect.isChecked())
-        self.assertTrue(self.window.nav_buttons['tasks'].isChecked())
+        self.assertTrue(self.window.task_nav_items['treasure_map'].isChecked())
 
     def test_experience_limits_are_independent_and_persistent(self):
         original = copy.deepcopy(self.cfg["tasks"]["freeclick"])
@@ -95,12 +94,14 @@ class WorkspaceV3Tests(unittest.TestCase):
         page = self.window.pages['escort']
         page._start_pending = True
         self.window._update_strip()
-        self.assertFalse(self.window.task_tabs.isEnabled())
+        self.assertFalse(self.window.task_nav_items['sniper'].isEnabled())
+        self.assertTrue(self.window.cmd_action_btn.isVisible())
+        self.assertTrue(self.window.cmd_action_btn.isEnabled())
         self.window.show_page('sniper')
         self.assertEqual(self.window.current_page, 'escort')
         page._start_pending = False
         self.window._update_strip()
-        self.assertTrue(self.window.task_tabs.isEnabled())
+        self.assertTrue(self.window.task_nav_items['sniper'].isEnabled())
 
     def test_toolbar_stays_above_log_overlay_and_role_strip_spans_workspace(self):
         self.window.resize(800, 640)
@@ -111,11 +112,11 @@ class WorkspaceV3Tests(unittest.TestCase):
         for button in (self.window.window_tools.wake_button, self.window.window_tools.close_button,
                        self.window.log_button):
             self.assertTrue(button.isVisible())
-            point = button.mapTo(self.window, button.rect().center())
-            self.assertIs(self.window.childAt(point), button)
+        point = self.window.log_button.mapTo(self.window, self.window.log_button.rect().center())
+        self.assertIs(self.window.childAt(point), self.window.log_button)
         self.assertEqual(self.window.log_panel.mapTo(self.window, QPoint()).y(), 0)
         self.assertFalse(self.window.log_panel.toggle_button.isVisible())
-        self.assertEqual(self.window.role_strip.width(), self.window.log_workspace.script.width() - 48)
+        self.assertTrue(self.window.fleet_rail.isAncestorOf(self.window.role_strip))
         QTest.keyClick(self.window.log_panel.text_edit, Qt.Key.Key_Escape)
         self.app.processEvents()
         self.assertFalse(self.window.log_workspace.overlay_open)

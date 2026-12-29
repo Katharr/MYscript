@@ -47,11 +47,11 @@ class QtRightLogTests(unittest.TestCase):
         for _ in range(3):
             self.app.processEvents()
 
-    def window(self, width=1120):
+    def window(self, width=None):
         window = self.widget(MainWindow(self.settings))
         window.scan_timer.stop()
         window.runtime_timer.stop()
-        window.resize(width, 720)
+        window.resize(T.WINDOW_SIZE[0] if width is None else width, 720)
         window.show()
         window.show_page("daily")
         self.settle()

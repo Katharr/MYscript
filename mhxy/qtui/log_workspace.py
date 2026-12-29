@@ -20,7 +20,7 @@ class LogWorkspace(QWidget):
         self._syncing = False
         self._mode_initialized = False
         self._alert_count = 0
-        self._default_width = (T.WINDOW_SIZE[0] - T.NAV_WIDTH) // 3
+        self._default_width = (T.WINDOW_SIZE[0] - T.FLEET_WIDTH - T.TASK_RAIL_WIDTH) // 3
         self.toolbar = self.toggle_button = None
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -45,7 +45,7 @@ class LogWorkspace(QWidget):
         # The same toolbar stays above the drawer; its placeholder preserves page geometry.
         self.toolbar, self.toggle_button = toolbar, button
         self.toolbar_slot = QWidget(self.script)
-        self.toolbar_slot.setFixedHeight(max(47, toolbar.sizeHint().height()))
+        self.toolbar_slot.setFixedHeight(max(T.CMD_BAR_HEIGHT, toolbar.sizeHint().height()))
         layout = self.script.layout()
         layout.replaceWidget(toolbar, self.toolbar_slot)
         toolbar.setParent(self)

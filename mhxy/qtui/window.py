@@ -31,8 +31,8 @@ from .window_selection import WindowSelection
 from .log_panel import LogPanel
 from .log_workspace import LogWorkspace
 from .window_tools import WindowTools
-from .task_tabs import TaskTabs
-from .icons import line_icon
+from .icons import line_icon, svg_icon, svg_pixmap
+from .widgets import ModeSegment, TaskNavItem, clear_layout_widgets, make_badge
 
 
 class _Bridge(QObject):
@@ -105,24 +105,57 @@ def run_window_action(cfg, action):
 
 
 class MainWindow(QMainWindow):
-    TASK_TABS = (
-        ("treasure_map", "宝图"), ("escort", "运镖"),
-        ("secret_realm", "秘境降妖"), ("dungeon", "刷副本"), ("sniper", "秒装备"),
+    TASK_NAV = (
+        ("daily", "日常一条龙"),
+        ("treasure_map", "宝图"),
+        ("escort", "运镖"),
+        ("secret_realm", "秘境降妖"),
+        ("dungeon", "刷副本"),
+        ("sniper", "秒装备"),
         ("experience", "经验链"),
-    )
-    NAV = (
-        ("daily", "日常一条龙"), ("tasks", "单项任务"),
         ("freeclick", "自由点击"),
-        ("role_window", "角色与窗口"), ("calibration", "标定中心"), ("general", "通用工具"),
-        ("settings", "设置"), ("about", "关于"),
+        ("general", "队伍与背包"),
     )
+    SYS_NAV = (
+        ("role_window", "启动登录与窗口尺寸"),
+        ("calibration", "标定中心"),
+        ("settings", "系统设置与配置包"),
+        ("about", "关于"),
+    )
+    NAV = TASK_NAV + SYS_NAV
+    TASK_SUBS = {
+        "daily": "串联自动执行",
+        "treasure_map": "领图挖宝",
+        "escort": "押镖收益",
+        "secret_realm": "单人闯关",
+        "dungeon": "组队副本",
+        "sniper": "商城监控",
+        "experience": "核价挂机",
+        "freeclick": "自定义连点",
+        "general": "快捷工具箱",
+    }
+    PAGE_DESCS = {
+        "role_window": "游戏窗口尺寸组恢复与客户端批量启动登录",
+        "calibration": "通用标定继承、活动专属覆盖与整窗检测管理",
+        "settings": "识别置信度、输入后端、急停热键、拟人化节奏与配置包迁移",
+        "about": "版本信息、快捷键与安全护栏说明",
+    }
+    SINGLE_TASK_KEYS = frozenset({
+        "treasure_map", "escort", "secret_realm", "dungeon", "sniper", "experience",
+    })
+    RUNNABLE_KEYS = frozenset({
+        "daily", "treasure_map", "escort", "secret_realm",
+        "dungeon", "sniper", "experience", "freeclick", "general",
+    })
 
     def __init__(self, settings: QSettings | None = None):
         super().__init__()
         # 此存储仅包含界面布局信息，任务配置仍由 core.config 管理。
         self._settings = settings if settings is not None else QSettings("MHXY", "QtUI")
         self.pages: dict[str, QWidget] = {}
-        self.nav_buttons: dict[str, QPushButton] = {}
+        self.nav_buttons: dict[str, QWidget] = {}
+        self.task_nav_items: dict[str, TaskNavItem] = {}
+        self.sys_nav_buttons: dict[str, QPushButton] = {}
         self.current_page: str | None = None
         self.cfg = cfg_mod.load_config()
         T.apply_theme(QApplication.instance(), self._settings.value("window/v3Appearance", "light"))
@@ -136,11 +169,13 @@ class MainWindow(QMainWindow):
         self._scanning = False
         self._detecting_launcher = False
         self._launching = False
+        self._syncing_config = False
         self._window_action = ""
         self._window_action_message = ""
         self._window_action_level = "info"
         self._rescan_after_action = False
         self._hotkey_down = False
+        self._last_cmd_state = None
         self.runner = None
         self._runtime = None
         self.float_log = None
@@ -160,117 +195,212 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         self.setCentralWidget(shell)
 
-        navigation = QFrame(shell)
-        navigation.setObjectName("navigation")
-        navigation.setFixedWidth(T.NAV_WIDTH)
-        nav_layout = QVBoxLayout(navigation)
-        nav_layout.setContentsMargins(T.SPACE_SM, T.SPACE_MD, T.SPACE_SM, T.SPACE_MD)
-        nav_layout.setSpacing(T.SPACE_SM)
-        brand = QLabel("梦幻小助手", navigation)
-        brand.setProperty("role", "brand")
-        nav_layout.addWidget(brand)
-        nav_scroll = QScrollArea(navigation)
-        nav_scroll.setWidgetResizable(True)
-        nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        nav_body = QWidget(nav_scroll)
-        nav_body.setObjectName("navigationBody")
-        buttons_layout = QVBoxLayout(nav_body)
-        buttons_layout.setContentsMargins(0, 0, 0, 0)
-        buttons_layout.setSpacing(4)
-        nav_scroll.setWidget(nav_body)
-        nav_layout.addWidget(nav_scroll, 1)
-        self._nav_group = QButtonGroup(self)
-        self._nav_group.setExclusive(True)
-        for key, title in self.NAV:
-            if key in ("daily", "role_window"):
-                section = QLabel("任务" if key == "daily" else "管理", navigation)
-                section.setProperty("role", "muted")
-                buttons_layout.addWidget(section)
-            button = QPushButton(title, navigation)
-            button.setProperty("role", "navigation")
-            button.setCheckable(True)
-            button.clicked.connect(lambda checked=False, page_key=key: self.show_page(page_key))
-            self._nav_group.addButton(button)
-            self.nav_buttons[key] = button
-            (nav_layout if key in ("settings", "about") else buttons_layout).addWidget(button)
-        T.events().changed.connect(self._refresh_nav_icons)
-        self._refresh_nav_icons()
-        buttons_layout.addStretch()
-        self.float_button = QPushButton("悬浮信息条", navigation)
-        self.float_button.clicked.connect(self.collapse_to_float)
-        nav_layout.addWidget(self.float_button)
-        layout.addWidget(navigation)
+        # ---- 列 1：常驻角色编队与基础设施舱 ----
+        self.fleet_rail = QFrame(shell)
+        self.fleet_rail.setObjectName("fleetRail")
+        self.fleet_rail.setFixedWidth(T.FLEET_WIDTH)
+        fr_lay = QVBoxLayout(self.fleet_rail)
+        fr_lay.setContentsMargins(0, 0, 0, 0)
+        fr_lay.setSpacing(0)
 
-        self.stack = QStackedWidget(shell)
-        self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        script = QWidget(shell)
-        stack_layout = QVBoxLayout(script)
-        stack_layout.setContentsMargins(0, 0, 0, 0)
-        stack_layout.setSpacing(0)
-        self.role_strip = RoleStrip(shell)
-        self.role_strip.selection_toggled.connect(self._toggle_window)
-        self.role_strip.captain_requested.connect(self._select_captain)
-        workspace = QWidget(shell)
-        workspace_layout = QVBoxLayout(workspace)
-        workspace.setObjectName("workspace")
-        workspace_layout.setContentsMargins(0, 0, 0, 0)
-        workspace_layout.setSpacing(0)
-        topbar_widget = QWidget(workspace)
-        topbar_widget.setObjectName("topbar")
-        topbar_widget.setMinimumHeight(47)
-        topbar = QHBoxLayout(topbar_widget)
-        topbar.setContentsMargins(24, 0, 24, 0)
-        self.breadcrumb = QLabel("角色与窗口", workspace)
-        self.breadcrumb.setProperty("role", "muted")
-        topbar.addWidget(self.breadcrumb, 1)
-        self.window_tools = WindowTools(workspace, compact=True)
-        self._connect_window_tools(self.window_tools)
-        topbar.addWidget(self.window_tools)
-        self.log_button = QPushButton("日志", workspace)
-        self.log_button.setCheckable(True)
-        self.log_button.clicked.connect(self.toggle_log)
-        topbar.addWidget(self.log_button)
-        for button in (self.window_tools.wake_button, self.window_tools.close_button, self.log_button):
-            T.set_role(button, "toolbar")
-        workspace_layout.addWidget(topbar_widget)
-        role_panel = QWidget(workspace)
-        role_layout = QVBoxLayout(role_panel)
-        role_layout.setContentsMargins(24, 8, 24, 16)
-        role_layout.setSpacing(8)
+        brand_bar = QFrame(self.fleet_rail)
+        brand_bar.setObjectName("brandBar")
+        brand_bar.setFixedHeight(T.CMD_BAR_HEIGHT)
+        bl = QHBoxLayout(brand_bar)
+        bl.setContentsMargins(12, 0, 10, 0)
+        bl.setSpacing(7)
+        self.logo_box = QLabel("梦", brand_bar)
+        self.logo_box.setFixedSize(26, 26)
+        self.logo_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.brand_lbl = QLabel("梦幻小助手", brand_bar)
+        self.brand_lbl.setProperty("role", "brand")
+        self.float_button = QPushButton("悬浮条", brand_bar)
+        T.set_role(self.float_button, "ghost")
+        self.float_button.setToolTip("收起为桌面悬浮信息条")
+        self.float_button.clicked.connect(self.collapse_to_float)
+        bl.addWidget(self.logo_box)
+        bl.addWidget(self.brand_lbl)
+        bl.addStretch()
+        bl.addWidget(self.float_button)
+        fr_lay.addWidget(brand_bar)
+
+        fleet_body = QWidget(self.fleet_rail)
+        fb_lay = QVBoxLayout(fleet_body)
+        fb_lay.setContentsMargins(10, 10, 10, 8)
+        fb_lay.setSpacing(6)
+
         selection_actions = QHBoxLayout()
-        role_title = QLabel("执行角色", role_panel)
-        role_title.setProperty("role", "muted")
-        selection_actions.addWidget(role_title)
-        selection_actions.addStretch()
-        self.selection_count = QLabel("已选 0 / 0", shell)
-        selection_actions.addWidget(self.selection_count)
-        self.select_all_button = QPushButton("全选", shell)
-        self.clear_selection_button = QPushButton("清空", shell)
+        selection_actions.setSpacing(2)
+        self.selection_count = QLabel("已选 0 / 0", fleet_body)
+        selection_actions.addWidget(self.selection_count, 1)
+        self.select_all_button = QPushButton("全选", fleet_body)
+        self.clear_selection_button = QPushButton("清空", fleet_body)
         self.select_all_button.clicked.connect(lambda: self._change_selection("all"))
         self.clear_selection_button.clicked.connect(lambda: self._change_selection("clear"))
         T.set_role(self.select_all_button, "link")
         T.set_role(self.clear_selection_button, "link")
         selection_actions.addWidget(self.select_all_button)
         selection_actions.addWidget(self.clear_selection_button)
-        role_layout.addLayout(selection_actions)
-        role_layout.addWidget(self.role_strip)
-        workspace_layout.addWidget(role_panel)
-        self.task_tabs = TaskTabs(script)
-        for key, title in self.TASK_TABS:
-            self.task_tabs.addTab(title)
-        self.task_tabs.currentChanged.connect(self._task_tab_changed)
-        self.task_tabs.hide()
-        stack_layout.addWidget(self.task_tabs)
-        stack_layout.addWidget(self.stack, 1)
+        fb_lay.addLayout(selection_actions)
+
+        self.role_strip = RoleStrip(fleet_body)
+        self.role_strip.selection_toggled.connect(self._toggle_window)
+        self.role_strip.captain_requested.connect(self._select_captain)
+        fb_lay.addWidget(self.role_strip, 1)
+
+        self.window_tools = WindowTools(fleet_body, compact=True, show_login=True)
+        self._connect_window_tools(self.window_tools)
+        self.window_tools.login_requested.connect(lambda: self.show_page("role_window"))
+        fb_lay.addWidget(self.window_tools)
+        fr_lay.addWidget(fleet_body, 1)
+
+        sys_box = QFrame(self.fleet_rail)
+        sys_box.setObjectName("sysBox")
+        sb_lay = QVBoxLayout(sys_box)
+        sb_lay.setContentsMargins(10, 8, 10, 8)
+        sb_lay.setSpacing(3)
+        self.sys_hdr = QLabel("配置与基础设施", sys_box)
+        sb_lay.addWidget(self.sys_hdr)
+        self._sys_group = QButtonGroup(self)
+        self._sys_group.setExclusive(True)
+        for key, title in self.SYS_NAV:
+            button = QPushButton(title, sys_box)
+            T.set_role(button, "sysNav")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda checked=False, page_key=key: self.show_page(page_key))
+            self._sys_group.addButton(button)
+            self.sys_nav_buttons[key] = button
+            self.nav_buttons[key] = button
+            sb_lay.addWidget(button)
+
+        self.theme_toggle_button = QPushButton(sys_box)
+        self.theme_toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_toggle_button.setMinimumHeight(28)
+        self.theme_toggle_button.clicked.connect(self.toggle_theme)
+        sb_lay.addWidget(self.theme_toggle_button)
+        fr_lay.addWidget(sys_box)
+        layout.addWidget(self.fleet_rail)
+
+        # ---- 列 2：醒目纵向作战任务列表 ----
+        self.task_rail = QFrame(shell)
+        self.task_rail.setObjectName("taskRail")
+        self.task_rail.setFixedWidth(T.TASK_RAIL_WIDTH)
+        tr_lay = QVBoxLayout(self.task_rail)
+        tr_lay.setContentsMargins(8, 10, 8, 10)
+        tr_lay.setSpacing(4)
+        self.task_rail_hdr = QLabel("作战任务与工具", self.task_rail)
+        tr_lay.addWidget(self.task_rail_hdr)
+
+        task_scroll = QScrollArea(self.task_rail)
+        task_scroll.setWidgetResizable(True)
+        task_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        task_scroll.setObjectName("cleanScroll")
+        task_host = QWidget(task_scroll)
+        task_host.setObjectName("cleanHost")
+        tl = QVBoxLayout(task_host)
+        tl.setContentsMargins(0, 2, 2, 0)
+        tl.setSpacing(4)
+        for key, title in self.TASK_NAV:
+            if key in ("treasure_map", "freeclick"):
+                sep = QFrame(task_host)
+                sep.setFixedHeight(1)
+                sep.setObjectName("navSep")
+                tl.addSpacing(2)
+                tl.addWidget(sep)
+                tl.addSpacing(2)
+            item = TaskNavItem(key, title, self.TASK_SUBS.get(key, ""), task_host)
+            item.clicked.connect(self.show_page)
+            self.task_nav_items[key] = item
+            self.nav_buttons[key] = item
+            tl.addWidget(item)
+        tl.addStretch(1)
+        task_scroll.setWidget(task_host)
+        tr_lay.addWidget(task_scroll, 1)
+        layout.addWidget(self.task_rail)
+
+        # ---- 列 3：主工作区（置顶一体化运行控制栏 + 页面堆栈）----
+        workspace = QWidget(shell)
+        workspace.setObjectName("workspace")
+        workspace_layout = QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+
+        self.cmd_bar = QFrame(workspace)
+        self.cmd_bar.setObjectName("cmdBar")
+        self.cmd_bar.setFixedHeight(T.CMD_BAR_HEIGHT)
+        cb_lay = QHBoxLayout(self.cmd_bar)
+        cb_lay.setContentsMargins(16, 0, 14, 0)
+        cb_lay.setSpacing(10)
+
+        self.cmd_icon = QLabel(self.cmd_bar)
+        self.cmd_icon.setFixedSize(32, 32)
+        self.cmd_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cb_lay.addWidget(self.cmd_icon)
+
+        title_stack = QVBoxLayout()
+        title_stack.setContentsMargins(0, 0, 0, 0)
+        title_stack.setSpacing(2)
+        title_top = QHBoxLayout()
+        title_top.setContentsMargins(0, 0, 0, 0)
+        title_top.setSpacing(8)
+        self.cmd_title = QLabel("", self.cmd_bar)
+        self.cmd_title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.cmd_badge_host = QHBoxLayout()
+        self.cmd_badge_host.setContentsMargins(0, 0, 0, 0)
+        self.cmd_badge_host.setSpacing(4)
+        title_top.addWidget(self.cmd_title)
+        title_top.addLayout(self.cmd_badge_host)
+        title_top.addStretch()
+        self.cmd_reason = QLabel("", self.cmd_bar)
+        self.cmd_reason.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        title_stack.addStretch()
+        title_stack.addLayout(title_top)
+        title_stack.addWidget(self.cmd_reason)
+        title_stack.addStretch()
+        cb_lay.addLayout(title_stack, 1)
+
+        self.breadcrumb = QLabel("角色与窗口", self.cmd_bar)
+        self.breadcrumb.hide()
+
+        self.cmd_mode_seg = ModeSegment(compact=True, parent=self.cmd_bar)
+        self.cmd_mode_seg.btn_dry.setToolTip("演练模式：只截屏匹配识别，不发送任何真实键鼠输入")
+        self.cmd_mode_seg.btn_live.setToolTip("实战模式：真实点击操作游戏窗口")
+        self.cmd_mode_seg.mode_changed.connect(self._set_current_task_dry)
+        cb_lay.addWidget(self.cmd_mode_seg)
+
+        self.cmd_daily_note = QLabel("沿用子任务模式", self.cmd_bar)
+        self.cmd_daily_note.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        cb_lay.addWidget(self.cmd_daily_note)
+
+        self.cmd_action_btn = QPushButton(self.cmd_bar)
+        self.cmd_action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cmd_action_btn.setMinimumHeight(36)
+        self.cmd_action_btn.clicked.connect(self._on_cmd_action)
+        cb_lay.addWidget(self.cmd_action_btn)
+
+        self.log_button = QPushButton("日志", self.cmd_bar)
+        self.log_button.setCheckable(True)
+        self.log_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.log_button.clicked.connect(self.toggle_log)
+        T.set_role(self.log_button, "toolbar")
+        cb_lay.addWidget(self.log_button)
+        workspace_layout.addWidget(self.cmd_bar)
+
+        self.stack = QStackedWidget(workspace)
+        self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        workspace_layout.addWidget(self.stack, 1)
+
+        # ---- 列 4：全高可折叠右侧日志抽屉 ----
         self.log_panel = LogPanel(shell, collapsed=False, sidebar=True)
         self.log_panel.message_added.connect(self._float_message)
         self.log_stop_button = QPushButton("停止任务", self.log_panel)
         T.set_role(self.log_stop_button, "danger")
         self.log_stop_button.clicked.connect(self.stop_all_tasks)
         self.log_panel.layout().addWidget(self.log_stop_button)
-        workspace_layout.addWidget(script, 1)
+
         self.log_workspace = LogWorkspace(workspace, self.log_panel, self._settings, shell)
-        self.log_workspace.bind_toolbar(topbar_widget, self.log_button)
+        self.log_workspace.bind_toolbar(self.cmd_bar, self.log_button)
         layout.addWidget(self.log_workspace, 1)
 
         status = QStatusBar(workspace)
@@ -281,10 +411,13 @@ class MainWindow(QMainWindow):
         self._page_status = QLabel(self)
         self._page_status.setProperty("role", "muted")
         status.addPermanentWidget(self._page_status)
+
+        T.events().changed.connect(self._refresh_chrome_styles)
         geometry = self._settings.value("window/geometry")
         if geometry is not None:
             self.restoreGeometry(geometry)
         self._fit_work_area()
+        self._refresh_chrome_styles()
         self.show_page("role_window")
         self.scan_timer = QTimer(self)
         self.scan_timer.setInterval(1500)
@@ -403,10 +536,10 @@ class MainWindow(QMainWindow):
         return page
 
     def show_page(self, key: str) -> None:
-        titles = dict(self.NAV + self.TASK_TABS)
+        titles = dict(self.NAV)
         if key == "tasks":
-            key = self.TASK_TABS[self.task_tabs.currentIndex()][0]
-        if key in dict(self.TASK_TABS) and self._task_tabs_locked() and key != self.TASK_TABS[self.task_tabs.currentIndex()][0]:
+            key = "treasure_map"
+        if key in self.RUNNABLE_KEYS and self._task_tabs_locked() and key != self.current_page:
             return
         if key not in titles:
             raise KeyError(f"未知页面: {key}")
@@ -416,28 +549,266 @@ class MainWindow(QMainWindow):
             self.pages[key] = page
         self.stack.setCurrentWidget(self.pages[key])
         self.current_page = key
-        is_task = key in dict(self.TASK_TABS)
-        self.task_tabs.setVisible(is_task)
-        if is_task:
-            self.task_tabs.blockSignals(True)
-            self.task_tabs.setCurrentIndex([k for k, _ in self.TASK_TABS].index(key))
-            self.task_tabs.blockSignals(False)
-        self.nav_buttons["tasks" if is_task else key].setChecked(True)
-        self.breadcrumb.setText("单项任务 / " + titles[key] if is_task else titles[key])
+        is_sys = key in self.sys_nav_buttons
+        if is_sys:
+            self.sys_nav_buttons[key].setChecked(True)
+        else:
+            self._sys_group.setExclusive(False)
+            for btn in self.sys_nav_buttons.values():
+                btn.setChecked(False)
+            self._sys_group.setExclusive(True)
+        self.breadcrumb.setText(titles[key])
         self._refresh_nav_icons()
         self._page_status.setText(titles[key])
         self._update_strip()
         self.log_workspace.set_page(self.pages[key])
 
     def _refresh_nav_icons(self):
-        for key, button in self.nav_buttons.items():
-            button.setIcon(line_icon(key, T.ACCENT if button.isChecked() else T.TEXT_DIM))
+        p = T.current_palette()
+        for key, button in self.sys_nav_buttons.items():
+            button.setIcon(svg_icon(key, p["ACCENT"] if button.isChecked() else p["TEXT_DIM"], 15))
+
+    def _refresh_chrome_styles(self):
+        p = T.current_palette()
+        is_dark = T.current_appearance() == "dark"
+        self.logo_box.setStyleSheet(
+            f"background:{p['ACCENT']}; color:{p['ON_ACCENT']}; border-radius:7px; font-size:13px; font-weight:800;"
+        )
+        self.brand_lbl.setStyleSheet(f"color:{p['TEXT']}; font-size:14.5px; font-weight:700;")
+        self.float_button.setIcon(svg_icon("float_win", p["TEXT_DIM"], 14))
+        self.selection_count.setStyleSheet(f"color:{p['TEXT_DIM']}; font-size:12px; font-weight:700;")
+        self.sys_hdr.setStyleSheet(f"color:{p['TEXT_SUBTLE']}; font-size:11.5px; font-weight:700; padding: 2px 4px;")
+        self.task_rail_hdr.setStyleSheet(f"color:{p['TEXT_SUBTLE']}; font-size:11.5px; font-weight:700; padding: 0 4px 4px;")
+        self.theme_toggle_button.setText("切换浅色" if is_dark else "切换暗色")
+        self.theme_toggle_button.setIcon(svg_icon("sun" if is_dark else "moon", p["TEXT_DIM"], 14))
+        self._refresh_nav_icons()
+        self._last_cmd_state = None
+        if self.current_page is not None:
+            self._refresh_task_rail(self._selection_locked())
+            self._refresh_cmd_bar(self._selection_locked())
+
+    def toggle_theme(self):
+        next_theme = "light" if T.current_appearance() == "dark" else "dark"
+        self._settings.setValue("window/v3Appearance", next_theme)
+        T.apply_theme(QApplication.instance(), next_theme)
+        settings_page = self.pages.get("settings")
+        if settings_page is not None and hasattr(settings_page, "appearance"):
+            idx = settings_page.appearance.findData(next_theme)
+            if idx >= 0:
+                settings_page.appearance.blockSignals(True)
+                settings_page.appearance.setCurrentIndex(idx)
+                settings_page.appearance.blockSignals(False)
 
     def _task_tabs_locked(self):
         return any(page._start_pending or page._runtime_running() for page in self._task_pages())
 
-    def _task_tab_changed(self, index):
-        self.show_page(self.TASK_TABS[index][0])
+    def _running_task_info(self):
+        for key, page in self.pages.items():
+            if key in self.RUNNABLE_KEYS and (page._start_pending or page._runtime_running()):
+                return key, dict(self.NAV).get(key, key)
+        if self._launching or self._runner_running():
+            return "role_window", "启动登录"
+        return None, ""
+
+    def _task_is_dry(self, key: str) -> bool:
+        page = self.pages.get(key)
+        if page is not None and hasattr(page, "is_dry_run"):
+            return bool(page.is_dry_run())
+        namespace = "organize_bag" if key == "general" else key
+        return bool(cfg_mod.task_config(self.cfg, namespace).get("dry_run", True))
+
+    def _daily_summary_counts(self):
+        steps = cfg_mod.task_config(self.cfg, "daily").get("steps") or []
+        if not steps:
+            from ..tasks.daily import CHAINABLE
+            steps = [{"task": name, "enabled": True} for name in CHAINABLE]
+        exec_n = skip_n = 0
+        for step in steps:
+            if not isinstance(step, dict) or not step.get("enabled", True):
+                continue
+            tk = step.get("task", "")
+            namespace = tk
+            if tk == "dungeon":
+                selected = cfg_mod.task_config(self.cfg, "dungeon").get("selected")
+                from ..tasks import get_task
+                namespace = selected if get_task(selected) else "taohaiqu"
+            if cfg_mod.task_config(self.cfg, namespace).get("dry_run", True):
+                skip_n += 1
+            else:
+                exec_n += 1
+        return exec_n, skip_n
+
+    def _refresh_task_rail(self, locked: bool):
+        p = T.current_palette()
+        theme = T.current_appearance()
+        has_sel = bool(self.selection.selected)
+        cap_in = self.selection.captain in self.selection.selected if self.selection.captain is not None else False
+        for key, _title in self.TASK_NAV:
+            item = self.task_nav_items[key]
+            if key == "daily":
+                ex, sk = self._daily_summary_counts()
+                sub = f"实跑 {ex} · 跳过 {sk}"
+                tone = "err" if (not has_sel or self._window_scan_error) else ("live" if ex > 0 else "warn")
+            elif key == "general":
+                is_dry = self._task_is_dry(key)
+                sub = "演练安全态" if is_dry else "实战就绪"
+                tone = "warn" if is_dry else "ok"
+            else:
+                is_dry = self._task_is_dry(key)
+                if self._window_scan_error:
+                    sub, tone = "检测失败", "err"
+                elif not has_sel:
+                    sub, tone = "未选角色", "err"
+                elif key == "dungeon" and not cap_in:
+                    sub, tone = "队长未参战", "err"
+                else:
+                    sub = "演练安全态" if is_dry else "实战就绪"
+                    tone = "warn" if is_dry else "live"
+            item.update_view(self.current_page == key, sub, tone, locked, p, theme)
+
+    def _refresh_cmd_bar(self, locked: bool):
+        key = self.current_page
+        if key is None:
+            return
+        p = T.current_palette()
+        theme = T.current_appearance()
+        titles = dict(self.NAV)
+        cur_title = titles.get(key, key)
+        running_key, running_title = self._running_task_info()
+        running = running_key is not None
+        is_runnable = key in self.RUNNABLE_KEYS
+        sel_cnt = len(self.selection.selected)
+        has_error = bool(self._window_scan_error)
+        cap_in = self.selection.captain in self.selection.selected if self.selection.captain is not None else False
+
+        if is_runnable:
+            if key == "daily":
+                ex, sk = self._daily_summary_counts()
+                is_dry = ex == 0
+                ok = sel_cnt > 0 and not has_error
+                badge = "检测失败" if has_error else ("未选角色" if sel_cnt == 0 else "就绪可运行")
+                tone = "err" if not ok else "ok"
+                reason = (f"已选 {sel_cnt} 号 · 将实战 {ex} 项 · 演练跳过 {sk} 项"
+                          if ok else ("窗口检测失败，请刷新后重试。" if has_error else "尚未勾选执行角色窗口，请在左侧编队中至少勾选 1 个角色。"))
+            else:
+                is_dry = self._task_is_dry(key)
+                if has_error:
+                    ok, badge, tone, reason = False, "检测失败", "err", "窗口检测失败，请刷新后重试。"
+                elif sel_cnt == 0:
+                    ok, badge, tone, reason = False, "未选角色", "err", "尚未勾选执行角色窗口，请在左侧编队中至少勾选 1 个角色。"
+                elif key == "dungeon" and not cap_in:
+                    ok, badge, tone, reason = False, "队长未参战", "err", "全局队长未包含在本次勾选的执行角色中。"
+                else:
+                    ok, badge, tone, reason = True, "就绪可运行", "ok", f"已锁定 {sel_cnt} 个执行角色 · {'仅识别不发送真实输入' if is_dry else '真实操作游戏窗口'}"
+        else:
+            is_dry, ok, badge, tone = True, True, "", "neutral"
+            reason = self.PAGE_DESCS.get(key, "")
+
+        hotkey = self.cfg.get("hotkey_stop", "ctrl+alt+F12")
+        state_key = (key, cur_title, is_runnable, running, running_title, is_dry, ok, badge, tone, reason, theme, locked, sel_cnt, hotkey)
+        if state_key == self._last_cmd_state:
+            return
+        self._last_cmd_state = state_key
+
+        clear_layout_widgets(self.cmd_badge_host)
+        ink, fill = T.TASK_ICON_TONES[theme].get(key, (p["ACCENT"], p["ACCENT_SOFT"]))
+        self.cmd_icon.setPixmap(svg_pixmap(key, ink, 17))
+        self.cmd_icon.setStyleSheet(f"background:{fill}; border-radius:8px;")
+        self.cmd_title.setText(cur_title)
+        self.cmd_title.setStyleSheet(f"color:{p['TEXT']}; font-size:15px; font-weight:700;")
+
+        if is_runnable:
+            if running:
+                bg, bd = p["CMD_RUN_BG"], p["CMD_RUN_BD"]
+                self.cmd_badge_host.addWidget(make_badge("● 运行锁定中", "err", p))
+                self.cmd_reason.setText(f"正在执行【{running_title}】· 急停热键 {hotkey}")
+            else:
+                bg, bd = (p["CMD_DRY_BG"], p["CMD_DRY_BD"]) if is_dry else (p["CMD_LIVE_BG"], p["CMD_LIVE_BD"])
+                self.cmd_badge_host.addWidget(make_badge(badge, tone, p))
+                self.cmd_reason.setText(reason)
+            self.cmd_bar.setStyleSheet(f"QFrame#cmdBar {{ background:{bg}; border-bottom:1.5px solid {bd}; }}")
+            self.cmd_reason.setStyleSheet(f"color:{p['TEXT_DIM']}; font-size:12px;")
+
+            self.cmd_mode_seg.setVisible(key != "daily")
+            self.cmd_daily_note.setVisible(key == "daily")
+            self.cmd_daily_note.setStyleSheet(
+                f"background:{p['BG_CARD']}; color:{p['TEXT_DIM']}; border:1px solid {p['BORDER']}; "
+                "border-radius:6px; padding:4px 9px; font-size:12px; font-weight:600;"
+            )
+            if key != "daily":
+                self.cmd_mode_seg.update_state(is_dry, p, enabled=not running and not locked)
+
+            self.cmd_action_btn.setVisible(True)
+            if running:
+                self.cmd_action_btn.setEnabled(True)
+                self.cmd_action_btn.setText(f"紧急停止 ({hotkey})")
+                self.cmd_action_btn.setIcon(svg_icon("stop", "#FFFFFF", 14))
+                self.cmd_action_btn.setStyleSheet(
+                    f"background:{p['ERR_SOLID']}; color:#FFFFFF; border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
+                )
+            elif key == "daily":
+                self.cmd_action_btn.setEnabled(ok and not locked)
+                self.cmd_action_btn.setText(f"开始一条龙 ({sel_cnt}号)")
+                self.cmd_action_btn.setIcon(svg_icon("play", p["ON_ACCENT"], 14))
+                self.cmd_action_btn.setStyleSheet(
+                    f"background:{p['ACCENT'] if (ok and not locked) else p['BG_CHIP']}; "
+                    f"color:{p['ON_ACCENT'] if (ok and not locked) else p['TEXT_SUBTLE']}; "
+                    "border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
+                )
+            elif is_dry:
+                self.cmd_action_btn.setEnabled(ok and not locked)
+                self.cmd_action_btn.setText(f"演练自检 · {cur_title}")
+                self.cmd_action_btn.setIcon(svg_icon("eye", "#FFFFFF", 14))
+                self.cmd_action_btn.setStyleSheet(
+                    f"background:{p['WARN_SOLID'] if (ok and not locked) else p['BG_CHIP']}; "
+                    f"color:{'#FFFFFF' if (ok and not locked) else p['TEXT_SUBTLE']}; "
+                    "border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
+                )
+            else:
+                self.cmd_action_btn.setEnabled(ok and not locked)
+                self.cmd_action_btn.setText(f"实战运行 · {cur_title}")
+                self.cmd_action_btn.setIcon(svg_icon("play", "#FFFFFF", 14))
+                self.cmd_action_btn.setStyleSheet(
+                    f"background:{p['OK_SOLID'] if (ok and not locked) else p['BG_CHIP']}; "
+                    f"color:{'#FFFFFF' if (ok and not locked) else p['TEXT_SUBTLE']}; "
+                    "border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
+                )
+        else:
+            self.cmd_bar.setStyleSheet(f"QFrame#cmdBar {{ background:{p['BG_CARD']}; border-bottom:1px solid {p['DIVIDER']}; }}")
+            self.cmd_reason.setText(reason)
+            self.cmd_reason.setStyleSheet(f"color:{p['TEXT_DIM']}; font-size:12px;")
+            self.cmd_mode_seg.setVisible(False)
+            self.cmd_daily_note.setVisible(False)
+            self.cmd_action_btn.setVisible(running)
+            if running:
+                self.cmd_action_btn.setEnabled(True)
+                self.cmd_action_btn.setText(f"紧急停止 ({running_title})")
+                self.cmd_action_btn.setIcon(svg_icon("stop", "#FFFFFF", 14))
+                self.cmd_action_btn.setStyleSheet(
+                    f"background:{p['ERR_SOLID']}; color:#FFFFFF; border:none; border-radius:8px; padding:0 14px; font-size:12.5px; font-weight:700;"
+                )
+
+    def _set_current_task_dry(self, is_dry: bool):
+        key = self.current_page
+        if key not in self.RUNNABLE_KEYS or key == "daily" or self._selection_locked():
+            return
+        page = self.pages.get(key)
+        if page is not None and hasattr(page, "set_dry_run"):
+            page.set_dry_run(is_dry)
+        self._last_cmd_state = None
+        self._update_strip()
+
+    def _on_cmd_action(self):
+        running_key, _ = self._running_task_info()
+        if running_key is not None:
+            self.stop_all_tasks()
+            return
+        key = self.current_page
+        page = self.pages.get(key)
+        if page is not None and key in self.RUNNABLE_KEYS and hasattr(page, "toggle_run"):
+            page.toggle_run()
+            self._last_cmd_state = None
+            self._update_strip()
 
     def toggle_log(self):
         workspace = self.log_workspace
@@ -458,25 +829,32 @@ class MainWindow(QMainWindow):
         self._config_changed(cfg)
 
     def _config_changed(self, cfg):
-        self.selection.write(cfg)
-        self.cfg = cfg
-        self.role_page.sync_config(copy.deepcopy(cfg))
-        calibration = self.pages.get("calibration")
-        if calibration is not None:
-            calibration.cfg = copy.deepcopy(cfg)
-            calibration.refresh_config()
-        app = QApplication.instance()
-        if app.property("appearance") != self._settings.value("window/v3Appearance", "light"):
-            T.apply_theme(app, self._settings.value("window/v3Appearance", "light"))
-        self._update_strip()
-        for page in self._task_pages():
-            if (not page._start_pending and not page._runtime_running()
-                    and not getattr(page, "_capturing", False) and getattr(page, "_editor", None) is None):
-                page.cfg = copy.deepcopy(cfg)
-                if hasattr(page, "update_windows"):
-                    page.update_windows(self.window_states)
-                if hasattr(page, "refresh_config"):
-                    page.refresh_config()
+        if self._syncing_config:
+            return
+        self._syncing_config = True
+        try:
+            self.selection.write(cfg)
+            self.cfg = cfg
+            self.role_page.sync_config(copy.deepcopy(cfg))
+            calibration = self.pages.get("calibration")
+            if calibration is not None:
+                calibration.cfg = copy.deepcopy(cfg)
+                calibration.refresh_config()
+            app = QApplication.instance()
+            if app.property("appearance") != self._settings.value("window/v3Appearance", "light"):
+                T.apply_theme(app, self._settings.value("window/v3Appearance", "light"))
+            self._last_cmd_state = None
+            self._update_strip()
+            for page in self._task_pages():
+                if (not page._start_pending and not page._runtime_running()
+                        and not getattr(page, "_capturing", False) and getattr(page, "_editor", None) is None):
+                    page.cfg = copy.deepcopy(cfg)
+                    if hasattr(page, "update_windows"):
+                        page.update_windows(self.window_states)
+                    if hasattr(page, "refresh_config"):
+                        page.refresh_config()
+        finally:
+            self._syncing_config = False
 
     def _calibration_running(self):
         return (bool(self._window_action) or self._launching or self._runner_running()
@@ -630,11 +1008,11 @@ class MainWindow(QMainWindow):
 
     def _activity_pages(self):
         return [page for key, page in self.pages.items()
-                if key in dict(self.TASK_TABS) or key in ("freeclick", "general")]
+                if key in self.SINGLE_TASK_KEYS or key in ("freeclick", "general")]
 
     def _task_pages(self):
         return [page for key, page in self.pages.items()
-                if key in dict(self.TASK_TABS) or key in ("daily", "freeclick", "general")]
+                if key in self.RUNNABLE_KEYS]
 
     def _manage_task_page(self, page):
         # 独立页面仍可使用原日志面板；嵌入主窗口时只显示一个全局抽屉。
@@ -812,14 +1190,15 @@ class MainWindow(QMainWindow):
             self._missing_captain_notified = False
         if changed:
             self.log_panel.append("队长窗口已变化，已重新指定顶部队长。", "warn", "窗口")
+        from ..core import calib_profiles as calib
         self.selection.write(self.cfg)
         selected = [i for i, h in enumerate(self.selection.order) if h in self.selection.selected]
         captain = self.selection.order.index(self.selection.captain) if self.selection.captain in self.selection.order else None
         self.role_strip.update_windows(self.window_states, selected, captain, error,
-                                       activities=self._window_activities(), locked=locked)
+                                       activities=self._window_activities(), locked=locked,
+                                       target_size=calib.active_size(self.cfg))
         self.selection_count.setText(f"已选 {len(selected)} / {len(self.window_states)}")
         task_active = self._task_tabs_locked()
-        self.task_tabs.setEnabled(not task_active)
         self.log_stop_button.setEnabled(task_active or self._launching or self._runner_running())
         self.select_all_button.setEnabled(not locked and bool(self.window_states))
         self.clear_selection_button.setEnabled(not locked and bool(selected))
@@ -833,7 +1212,9 @@ class MainWindow(QMainWindow):
             T.set_tone(page.mode_label, "warning" if page.mode_label.text() == "实战" else "")
             if not page._start_pending and not page._runtime_running():
                 page.start_button.setEnabled(not locked and bool(selected) and not error)
-                page.start_button.setToolTip("" if selected else "请在顶部选择目标窗口")
+                page.start_button.setToolTip("" if selected else "请在左侧选择目标窗口")
+        self._refresh_task_rail(locked)
+        self._refresh_cmd_bar(locked)
 
     def refresh_windows(self):
         if self._closed or self._scanning:

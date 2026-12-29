@@ -194,6 +194,21 @@ class TaskPage(QWidget):
             self.window_status.setText("已选择 1 个窗口" if targets else "未选择窗口")
         return self.cfg
 
+    def is_dry_run(self) -> bool:
+        """返回当前任务页是否处于演练模式。"""
+        if not self.task_name:
+            return True
+        return bool(cfg_mod.task_config(self.cfg, self.task_name).get("dry_run", True))
+
+    def set_dry_run(self, is_dry: bool) -> None:
+        """供置顶控制栏统一同步演练/实战模式；沿用页面既有保存与回滚。"""
+        if self._start_pending or self._runtime_running():
+            return
+        live = getattr(self, "live_mode", None)
+        if live is not None:
+            live.setChecked(not is_dry)
+        self.mode_label.setText("演练" if self.is_dry_run() else "实战")
+
     def add_control(self, label, widget):
         """供具体页把参数控件放进共享表单。"""
         self.form.addRow(label, widget)
