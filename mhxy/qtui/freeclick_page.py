@@ -83,14 +83,12 @@ class FreeClickPage(_ConfigTaskPage):
         # ---- 卡片 1：清单与识别区 ----
         list_actions_host = QWidget(self)
         list_actions_host.setObjectName("cleanHost")
-        list_actions = QHBoxLayout(list_actions_host)
-        list_actions.setContentsMargins(0, 0, 0, 0)
-        list_actions.setSpacing(6)
+        list_actions = FlowLayout(list_actions_host, spacing=6)
         self.delete_list_button = None
         for text, callback in (("新建清单", self.create_list), ("重命名清单", self.rename_list),
                                ("删除清单", self.delete_list)):
             button = QPushButton(text, list_actions_host)
-            button.setProperty("role", "danger" if text == "删除清单" else "rowAction")
+            T.set_role(button, "danger" if text == "删除清单" else "rowAction")
             button.clicked.connect(callback)
             list_actions.addWidget(button)
             self._edit_controls.append(button)
@@ -121,7 +119,7 @@ class FreeClickPage(_ConfigTaskPage):
         for text, callback in (("框选识别区", lambda: self.set_region(False)),
                                ("恢复整窗检测", lambda: self.set_region(True))):
             button = QPushButton(text, list_card)
-            button.setProperty("role", "rowAction")
+            T.set_role(button, "rowAction")
             button.clicked.connect(callback)
             region_bar.addWidget(button)
             self._edit_controls.append(button)
@@ -131,14 +129,12 @@ class FreeClickPage(_ConfigTaskPage):
         # ---- 卡片 2：步骤截图队列 ----
         shot_actions_host = QWidget(self)
         shot_actions_host.setObjectName("cleanHost")
-        shot_actions = QHBoxLayout(shot_actions_host)
-        shot_actions.setContentsMargins(0, 0, 0, 0)
-        shot_actions.setSpacing(6)
+        shot_actions = FlowLayout(shot_actions_host, spacing=6)
         add_btn = QPushButton("框选加截图", shot_actions_host)
         T.set_role(add_btn, "primary")
         add_btn.clicked.connect(self.add_shot)
         refresh_btn = QPushButton("刷新配置", shot_actions_host)
-        refresh_btn.setProperty("role", "rowAction")
+        T.set_role(refresh_btn, "rowAction")
         refresh_btn.clicked.connect(self.refresh_config)
         for btn in (add_btn, refresh_btn):
             shot_actions.addWidget(btn)
@@ -152,7 +148,7 @@ class FreeClickPage(_ConfigTaskPage):
                                ("下移", lambda: self.move_step(1)),
                                ("删除步骤", self.delete_step)):
             button = QPushButton(text, steps_card)
-            button.setProperty("role", "danger" if text == "删除步骤" else "rowAction")
+            T.set_role(button, "danger" if text == "删除步骤" else "rowAction")
             button.clicked.connect(callback)
             tools.addWidget(button)
             self._edit_controls.append(button)
@@ -217,7 +213,7 @@ class FreeClickPage(_ConfigTaskPage):
         update_badge(self.step_count_badge, f"{len(items)} 步", "info" if items else "neutral")
         scene = cfg_mod.task_config(self.cfg, self.task_name).get("regions", {}).get("scene")
         self.region_status.setText("识别区：已标定" if scene else "识别区：整窗检测")
-        update_badge(self.region_badge, "已标定 ROI" if scene else "整窗检测", "info" if scene else "neutral")
+        update_badge(self.region_badge, "已标定" if scene else "整窗检测", "info" if scene else "neutral")
         if self.delete_list_button is not None:
             self.delete_list_button.setEnabled(not self._busy() and len(self._lists) > 1)
 

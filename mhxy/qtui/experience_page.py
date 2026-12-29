@@ -1,5 +1,5 @@
 """经验链的独立 UI 4.0 卡片化配置，沿用置顶运行控制栏、标定和保存护栏。"""
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QBoxLayout, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
@@ -8,11 +8,13 @@ from ..core import config as cfg_mod
 from ..core.experience_history import HISTORY_ERRORS, History, summarize
 from ..tasks.experience import CURRENCY, ExperienceTask, valid_limit
 from . import theme as T
-from .experience_history import HistoryDialog, format_stats_fields, make_stat_box, summary_text
+from .experience_history import HistoryDialog, StatsRow, summary_text
 from .inventory_panel import _ConfigTaskPage
 from .widgets import (
     Card, FlowLayout, SpinBox, ToggleSwitch, clear_layout_widgets, field_row, make_badge,
 )
+
+_LIMIT_DESC = "等于上限也会自动买；设为 0 时由玩家自行购买"
 
 
 class ExperiencePage(_ConfigTaskPage):
@@ -33,34 +35,36 @@ class ExperiencePage(_ConfigTaskPage):
         # ---- 卡片 1：单笔上限与超限挂机策略 ----
         policy_card = Card("经验链 · 单笔上限与超限挂机策略", "experience", parent=self)
         self.limits = {}
-        limit_descs = {
-            "gold": "等于上限也会自动买；设为 0 时由玩家自行购买",
-            "silver": "等于上限也会自动买；设为 0 时由玩家自行购买",
-        }
         steps = {"gold": 500, "silver": 10000}
         for key, unit in CURRENCY.items():
             wrap = QWidget(policy_card)
             wrap.setObjectName("cleanHost")
             row_lay = QHBoxLayout(wrap)
             row_lay.setContentsMargins(0, 0, 0, 0)
-            row_lay.setSpacing(8)
+            row_lay.setSpacing(6)
             value = SpinBox(wrap)
             value.setRange(0, 999_999_999)
             value.setSingleStep(steps.get(key, 1))
             value.setGroupSeparatorShown(True)
             value.setAccessibleName(unit + "单笔上限")
+            value.increase_button.setAccessibleName("增加" + unit + "单笔上限")
+            value.decrease_button.setAccessibleName("减少" + unit + "单笔上限")
             unlimited = ToggleSwitch(False, wrap)
             unlimited.setAccessibleName(unit + "无上限")
-            un_lbl = QLabel("无上限", wrap)
-            un_lbl.setObjectName("fieldDesc")
+            un_btn = QPushButton("无上限", wrap)
+            T.set_role(un_btn, "ghost")
+            un_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            un_btn.clicked.connect(unlimited.click)
             value.editingFinished.connect(lambda k=key: self._save_limit(k))
             unlimited.toggled.connect(lambda checked, k=key: self._save_limit(k))
             row_lay.addWidget(value)
             row_lay.addWidget(unlimited)
-            row_lay.addWidget(un_lbl)
+            row_lay.addWidget(un_btn)
             self.limits[key] = (value, unlimited)
-            policy_card.body.addWidget(field_row(unit + "单笔上限", limit_descs[key], wrap))
-            self._edit_controls.extend((value, unlimited))
+            row = field_row(unit + "单笔上限", _LIMIT_DESC, wrap)
+            row.title_label.setBuddy(value)
+            policy_card.body.addWidget(row)
+            self._edit_controls.extend((value, unlimited, un_btn))
 
         self.auto_afk = ToggleSwitch(False, policy_card)
         self.auto_afk.setAccessibleName("超限时自动挂机寻物")
@@ -98,21 +102,15 @@ class ExperiencePage(_ConfigTaskPage):
 
         # ---- 卡片 2：挂机寻物收益统计与流程模板 ----
         self.history_button = QPushButton("寻物记录", self)
-        self.history_button.setProperty("role", "rowAction")
+        T.set_role(self.history_button, "rowAction")
         self.history_button.clicked.connect(self._open_history)
         stats_card = Card("挂机寻物收益统计与流程模板", "calibration", extra_widget=self.history_button, parent=self)
 
-        stats_host = QWidget(stats_card)
-        stats_host.setObjectName("cleanHost")
-        self.stats_row_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, stats_host)
-        self.stats_row_layout.setContentsMargins(0, 0, 0, 0)
-        self.stats_row_layout.setSpacing(10)
-        rate_box, self.stat_rate_val = make_stat_box("挂机成功率", "暂无记录", parent=stats_host)
-        saved_box, self.stat_saved_val = make_stat_box("预计节省", "0 金 · 0 银", parent=stats_host)
-        spent_box, self.stat_spent_val = make_stat_box("超时花费", "0 金 · 0 银", parent=stats_host)
-        for box in (rate_box, saved_box, spent_box):
-            self.stats_row_layout.addWidget(box, 1)
-        stats_card.body.addWidget(stats_host)
+        self.stats_row = StatsRow("预计节省", parent=stats_card)
+        self.stat_rate_val = self.stats_row.rate_label
+        self.stat_saved_val = self.stats_row.saved_label
+        self.stat_spent_val = self.stats_row.spent_label
+        stats_card.body.addWidget(self.stats_row)
 
         self.history_summary = QLabel("暂无寻物记录", stats_card)
         self.history_summary.setObjectName("fieldDesc")
@@ -137,15 +135,10 @@ class ExperiencePage(_ConfigTaskPage):
         tpl_left.addWidget(tpl_title)
         self.template_badges_layout = FlowLayout(spacing=6)
         tpl_left.addLayout(self.template_badges_layout)
-        self.steps = QLabel(stats_card)
-        self.steps.setObjectName("fieldDesc")
-        self.steps.setWordWrap(True)
-        self.steps.hide()
-        tpl_left.addWidget(self.steps)
         tpl_row.addLayout(tpl_left, 1)
 
         self.calibrate = QPushButton("标定流程截图", stats_card)
-        self.calibrate.setProperty("role", "rowAction")
+        T.set_role(self.calibrate, "rowAction")
         self.calibrate.clicked.connect(self._calibrate)
         self._edit_controls.append(self.calibrate)
         tpl_row.addWidget(self.calibrate)
@@ -161,10 +154,8 @@ class ExperiencePage(_ConfigTaskPage):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        narrow = event.size().width() < 560
-        direction = QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
-        if hasattr(self, "stats_row_layout") and self.stats_row_layout.direction() != direction:
-            self.stats_row_layout.setDirection(direction)
+        direction = (QBoxLayout.Direction.TopToBottom if event.size().width() < 560
+                     else QBoxLayout.Direction.LeftToRight)
         if hasattr(self, "_tpl_row_layout") and self._tpl_row_layout.direction() != direction:
             self._tpl_row_layout.setDirection(direction)
 
@@ -205,14 +196,8 @@ class ExperiencePage(_ConfigTaskPage):
                 self.log_panel.append(f"{summary}{exc}", "error", self.LOG_SOURCE)
         self.history_summary.setText(summary)
         T.set_tone(self.history_summary, "error" if error else "")
-        (rt, r_tone), (sv, sv_tone), (sp, sp_tone) = format_stats_fields(total, bool(rows), error=error)
-        self.stat_rate_val.setText(rt)
-        T.set_tone(self.stat_rate_val, r_tone)
-        self.stat_saved_val.setText(sv)
-        T.set_tone(self.stat_saved_val, sv_tone)
-        self.stat_spent_val.setText(sp)
-        T.set_tone(self.stat_spent_val, sp_tone)
-        if self.history_dialog is not None:
+        self.stats_row.update_stats(total, bool(rows), error=error)
+        if self.history_dialog is not None and (force or opened):
             self.history_dialog.display(rows, summary, total=total, error=error)
 
     def showEvent(self, event):
@@ -262,8 +247,6 @@ class ExperiencePage(_ConfigTaskPage):
             (label, bool(templates.get(key)))
             for key, label, _ in ExperienceTask.CALIBRATION["templates"]
         )
-        labels = [label + ("（专属）" if is_custom else "（内置）") for label, is_custom in tpl_items]
-        self.steps.setText(" → ".join(labels))
         if tpl_items != self._last_template_sig:
             self._last_template_sig = tpl_items
             clear_layout_widgets(self.template_badges_layout)

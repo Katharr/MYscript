@@ -17,9 +17,12 @@ def duration(seconds):
     return f"{minutes // 60:02}:{minutes % 60:02}:{seconds:02}"
 
 
+def _format_rate(total: Summary) -> str:
+    return f"{total.rate:.1%}".replace(".0%", "%") if total.rate is not None else "未知"
+
+
 def summary_text(total: Summary):
-    rate = f"{total.rate:.1%}".replace(".0%", "%") if total.rate is not None else "未知"
-    return (f"挂机 {total.attempts} 次    成功 {total.successes} 次    成功率 {rate}    "
+    return (f"挂机 {total.attempts} 次    成功 {total.successes} 次    成功率 {_format_rate(total)}    "
             f"累计 {duration(total.seconds)}\n"
             f"预计节省   {total.saved['gold']:,} 金币    {total.saved['silver']:,} 银币\n"
             f"超时花费   {total.spent['gold']:,} 金币    {total.spent['silver']:,} 银币")
@@ -37,7 +40,7 @@ def method(row: Record):
     return "未知"
 
 
-def make_stat_box(title: str, value: str = "暂无记录", tone: str = "", parent=None):
+def _make_stat_box(title: str, value: str = "暂无记录", parent=None):
     """创建 UI 4.0 统计指标盒，返回 (box, value_label)。"""
     box = QFrame(parent)
     box.setObjectName("statBox")
@@ -50,8 +53,6 @@ def make_stat_box(title: str, value: str = "暂无记录", tone: str = "", paren
     val = QLabel(value, box)
     val.setObjectName("statValue")
     val.setWordWrap(True)
-    if tone:
-        T.set_tone(val, tone)
     lay.addWidget(lbl)
     lay.addWidget(val)
     return box, val
@@ -64,8 +65,7 @@ def format_stats_fields(total: Summary | None, has_rows: bool = True, error: boo
     if not has_rows or total is None:
         return ("暂无记录", ""), ("0 金 · 0 银", ""), ("0 金 · 0 银", "")
     if total.rate is not None:
-        rate_str = f"{total.rate:.1%}".replace(".0%", "%")
-        rate_text = f"{rate_str} ({total.successes}/{total.resolved})"
+        rate_text = f"{_format_rate(total)} ({total.successes}/{total.resolved})"
         rate_tone = "ok" if total.rate >= 0.5 else "warn"
     elif total.attempts:
         rate_text, rate_tone = f"待确认 ({total.attempts}次)", "warn"
@@ -75,6 +75,37 @@ def format_stats_fields(total: Summary | None, has_rows: bool = True, error: boo
     spent_text = f"{total.spent['gold']:,} 金 · {total.spent['silver']:,} 银"
     spent_tone = "warn" if (total.spent["gold"] or total.spent["silver"]) else ""
     return (rate_text, rate_tone), (saved_text, ""), (spent_text, spent_tone)
+
+
+class StatsRow(QWidget):
+    """响应式三联统计指标盒（宽屏横排、窄窗纵排）。"""
+
+    BREAKPOINT = 560
+
+    def __init__(self, saved_title: str = "预计节省", parent=None):
+        super().__init__(parent)
+        self.setObjectName("cleanHost")
+        self._layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(10)
+        rate_box, self.rate_label = _make_stat_box("挂机成功率", "暂无记录", parent=self)
+        saved_box, self.saved_label = _make_stat_box(saved_title, "0 金 · 0 银", parent=self)
+        spent_box, self.spent_label = _make_stat_box("超时花费", "0 金 · 0 银", parent=self)
+        for box in (rate_box, saved_box, spent_box):
+            self._layout.addWidget(box, 1)
+
+    def update_stats(self, total: Summary | None, has_rows: bool, error: bool = False):
+        fields = format_stats_fields(total, has_rows, error=error)
+        for label, (text, tone) in zip((self.rate_label, self.saved_label, self.spent_label), fields):
+            label.setText(text)
+            T.set_tone(label, tone)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        direction = (QBoxLayout.Direction.TopToBottom if event.size().width() < self.BREAKPOINT
+                     else QBoxLayout.Direction.LeftToRight)
+        if self._layout.direction() != direction:
+            self._layout.setDirection(direction)
 
 
 class HistoryDialog(QDialog):
@@ -87,17 +118,11 @@ class HistoryDialog(QDialog):
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(12)
 
-        stats_host = QWidget(self)
-        stats_host.setObjectName("cleanHost")
-        stats_row = QBoxLayout(QBoxLayout.Direction.LeftToRight, stats_host)
-        stats_row.setContentsMargins(0, 0, 0, 0)
-        stats_row.setSpacing(10)
-        rate_box, self.stat_rate_val = make_stat_box("挂机成功率", "暂无记录", parent=stats_host)
-        saved_box, self.stat_saved_val = make_stat_box("预计节省金币 / 银币", "0 金 · 0 银", parent=stats_host)
-        spent_box, self.stat_spent_val = make_stat_box("超时花费", "0 金 · 0 银", parent=stats_host)
-        for box in (rate_box, saved_box, spent_box):
-            stats_row.addWidget(box, 1)
-        layout.addWidget(stats_host)
+        self.stats_row = StatsRow("预计节省金币 / 银币", parent=self)
+        self.stat_rate_val = self.stats_row.rate_label
+        self.stat_saved_val = self.stats_row.saved_label
+        self.stat_spent_val = self.stats_row.spent_label
+        layout.addWidget(self.stats_row)
 
         self.summary = QLabel(self)
         self.summary.setObjectName("fieldDesc")
@@ -147,13 +172,7 @@ class HistoryDialog(QDialog):
         self.summary.setText(summary)
         T.set_tone(self.summary, "error" if error else "")
         computed = total if total is not None else (summarize(rows) if rows else None)
-        (rt, r_tone), (sv, sv_tone), (sp, sp_tone) = format_stats_fields(computed, bool(rows), error=error)
-        self.stat_rate_val.setText(rt)
-        T.set_tone(self.stat_rate_val, r_tone)
-        self.stat_saved_val.setText(sv)
-        T.set_tone(self.stat_saved_val, sv_tone)
-        self.stat_spent_val.setText(sp)
-        T.set_tone(self.stat_spent_val, sp_tone)
+        self.stats_row.update_stats(computed, bool(rows), error=error)
 
         self.table.clearContents()
         self.table.setRowCount(len(rows))

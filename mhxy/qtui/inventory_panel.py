@@ -64,16 +64,19 @@ class _ConfigTaskPage(TaskPage):
         self.config_changed.emit(draft)
         return True
 
-    def _save_mode(self, checked):
+    def _save_namespace_mode(self, namespace, checked):
         if self._busy():
             return False
         draft = self._draft()
-        tc = cfg_mod.task_config(draft, self.TASK_NAME)
+        tc = cfg_mod.task_config(draft, namespace)
         tc["dry_run"] = not checked
-        cfg_mod.set_task_config(draft, self.TASK_NAME, tc)
+        cfg_mod.set_task_config(draft, namespace, tc)
         ok = self._commit(draft)
         self.refresh_config()
         return ok
+
+    def _save_mode(self, checked):
+        return self._save_namespace_mode(self.TASK_NAME, checked)
 
     def is_dry_run(self) -> bool:
         active = self._start_pending or self._runtime_running()
@@ -166,7 +169,7 @@ class InventoryPanel(_ConfigTaskPage):
         self.team_card.body.addLayout(team_actions)
 
         self.team_calibration_button = QPushButton("标定（队伍）", self.team_card)
-        self.team_calibration_button.setProperty("role", "rowAction")
+        T.set_role(self.team_calibration_button, "rowAction")
         self.team_calibration_button.clicked.connect(self._open_team_calibration)
         team_calib_row = FlowLayout(spacing=8)
         team_calib_row.addWidget(self.team_calibration_button)
@@ -214,10 +217,10 @@ class InventoryPanel(_ConfigTaskPage):
         self.bag_card.body.addWidget(self.summary)
 
         self.calibrate_button = QPushButton("标定（整理背包）", self.bag_card)
-        self.calibrate_button.setProperty("role", "rowAction")
+        T.set_role(self.calibrate_button, "rowAction")
         self.calibrate_button.clicked.connect(self.open_calibration)
         self.refresh_button = QPushButton("刷新配置", self.bag_card)
-        self.refresh_button.setProperty("role", "rowAction")
+        T.set_role(self.refresh_button, "rowAction")
         self.refresh_button.clicked.connect(self.refresh_config)
         bag_calib_row = FlowLayout(spacing=6)
         bag_calib_row.addWidget(self.calibrate_button)
@@ -258,12 +261,14 @@ class InventoryPanel(_ConfigTaskPage):
         self._sync_mode_segments(enabled=editable)
 
     def _update_team_hint(self):
+        team_dry = bool(cfg_mod.task_config(self.cfg, "teaming").get("dry_run", True))
+        mode_prefix = f"队伍模式：{'演练（仅识别）' if team_dry else '实战（真操作）'} · "
         if self._window_snapshot is None:
-            self.team_hint.setText("基于左侧编队勾选的角色与全局队长一键执行。")
+            self.team_hint.setText(mode_prefix + "基于左侧编队勾选的角色与全局队长一键执行。")
             return
         states, error = self._window_snapshot
         if error:
-            self.team_hint.setText(f"窗口检测失败：{error}")
+            self.team_hint.setText(f"{mode_prefix}窗口检测失败：{error}")
             return
         from .role_window_page import target_indices
 
@@ -273,28 +278,22 @@ class InventoryPanel(_ConfigTaskPage):
         cap_hwnd = targets.get("captain_hwnd")
         cap = next((s for s in states if s.hwnd == cap_hwnd), None)
         if not valid_sel:
-            self.team_hint.setText("尚未勾选执行角色，请在左侧编队中至少勾选 1 个角色。")
+            self.team_hint.setText(mode_prefix + "尚未勾选执行角色，请在左侧编队中至少勾选 1 个角色。")
         elif cap is None:
-            self.team_hint.setText(f"已选 {len(valid_sel)} 个角色 · 尚未指定全局队长。")
+            self.team_hint.setText(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 尚未指定全局队长。")
+        elif cap.status == "failed":
+            self.team_hint.setText(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 全局队长（{cap.label}）窗口异常。")
         elif cap.hwnd not in {s.hwnd for s in valid_sel}:
-            self.team_hint.setText(f"已选 {len(valid_sel)} 个角色 · 全局队长（{cap.label}）未勾选参战。")
+            self.team_hint.setText(mode_prefix + f"已选 {len(valid_sel)} 个角色 · 全局队长（{cap.label}）未勾选参战。")
         else:
-            self.team_hint.setText(f"基于左侧所选 {len(valid_sel)} 个角色与全局队长（{cap.label}）一键执行。")
+            self.team_hint.setText(mode_prefix + f"基于左侧所选 {len(valid_sel)} 个角色与全局队长（{cap.label}）一键执行。")
 
     def update_windows(self, states, error=""):
         super().update_windows(states, error)
         self._update_team_hint()
 
     def _save_team_mode(self, checked):
-        if self._busy():
-            return False
-        draft = self._draft()
-        tc = cfg_mod.task_config(draft, "teaming")
-        tc["dry_run"] = not checked
-        cfg_mod.set_task_config(draft, "teaming", tc)
-        ok = self._commit(draft)
-        self.refresh_config()
-        return ok
+        return self._save_namespace_mode("teaming", checked)
 
     def _open_team_calibration(self):
         from .calibration_dialog import open_calibration
@@ -350,7 +349,9 @@ class InventoryPanel(_ConfigTaskPage):
                              f"背包满图标：{'已标定' if has_full else '未标定'}")
         self._sync_mode_segments()
         self._update_team_hint()
-        self.mode_label.setText("实战" if not tc.get("dry_run", True) else "演练")
+        live = not tc.get("dry_run", True)
+        self.mode_label.setText("实战" if live else "演练")
+        T.set_tone(self.mode_label, "warning" if live else "")
         return self.cfg
 
     def _save_auto(self, checked):

@@ -270,6 +270,9 @@ def _style_sheet(font_height):
     QLabel#cardTitle {{ color: {p['TEXT']}; font-size: 13.5px; font-weight: 700; border: none; background: transparent; }}
     QLabel#fieldTitle {{ color: {p['TEXT']}; font-size: 13px; font-weight: 600; border: none; background: transparent; }}
     QLabel#fieldDesc {{ color: {p['TEXT_DIM']}; font-size: 12px; border: none; background: transparent; }}
+    QLabel#fieldDesc[tone="error"] {{ color: {p['ERROR']}; }}
+    QLabel#fieldDesc[tone="warning"] {{ color: {p['WARNING']}; }}
+    QLabel#fieldDesc[tone="success"] {{ color: {p['SUCCESS']}; }}
     QLabel[role="badge"] {{ border-radius: 10px; padding: 2px 8px; font-size: 12px; font-weight: 600; }}
     QLabel[role="badge"][badgeTone="ok"] {{ background: {p['OK_BG']}; color: {p['OK_FG']}; border: 1px solid {p['OK_BD']}; }}
     QLabel[role="badge"][badgeTone="warn"] {{ background: {p['WARN_BG']}; color: {p['WARN_FG']}; border: 1px solid {p['WARN_BD']}; }}

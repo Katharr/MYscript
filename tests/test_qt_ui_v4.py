@@ -1053,6 +1053,35 @@ class UiV4MainWindowTests(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(page.history_timer.isActive())
 
+            # 审查修复验证：fieldDesc error QSS、无上限可点击、步进无障碍名、损坏历史统计盒、暗色主题、弹窗窄窗折行
+            self.assertIn('QLabel#fieldDesc[tone="error"]', self.app.styleSheet())
+            w.show_page("experience")
+            self.app.processEvents()
+            self.assertEqual(gold.increase_button.accessibleName(), "增加金币单笔上限")
+            self.assertEqual(silver.decrease_button.accessibleName(), "减少银币单笔上限")
+            from PySide6.QtWidgets import QBoxLayout, QPushButton
+            un_btns = [b for b in page.findChildren(QPushButton) if b.text() == "无上限"]
+            self.assertEqual(len(un_btns), 2)
+            un_btns[0].click()
+            self.assertTrue(gold_unlimited.isChecked())
+            self.assertIsNone(self.cfg["tasks"]["experience"]["gold_limit"])
+            un_btns[0].click()
+            self.assertFalse(gold_unlimited.isChecked())
+
+            hist_path.write_bytes(b"corrupted")
+            page._refresh_history(force=True)
+            self.assertEqual(page.history_summary.property("tone"), "error")
+            self.assertEqual(page.stat_rate_val.text(), "读取失败")
+            self.assertEqual(page.stat_saved_val.text(), "—")
+            self.assertEqual(page.stat_spent_val.text(), "—")
+
+            T.apply_theme(self.app, "dark")
+            dlg.resize(480, 420)
+            dlg.show()
+            self.app.processEvents()
+            self.assertEqual(dlg.stats_row._layout.direction(), QBoxLayout.Direction.TopToBottom)
+            dlg.close()
+
     def test_freeclick_v4_cards_list_crud_region_and_step_editing(self):
         from mhxy.qtui.role_strip import WindowState
 
@@ -1115,7 +1144,7 @@ class UiV4MainWindowTests(unittest.TestCase):
              patch("mhxy.core.calib_profiles.set_task_profile"):
             page.set_region(False)
         self.assertEqual(page.region_status.text(), "识别区：已标定")
-        self.assertEqual(page.region_badge.text(), "已标定 ROI")
+        self.assertEqual(page.region_badge.text(), "已标定")
         page.set_region(True)
         self.assertEqual(page.region_status.text(), "识别区：整窗检测")
         self.assertEqual(page.region_badge.text(), "整窗检测")
@@ -1139,6 +1168,18 @@ class UiV4MainWindowTests(unittest.TestCase):
         self.assertEqual(page.tool_groups, [page.team_card, page.bag_card])
         self.assertIn("测试甲", page.team_hint.text())
         self.assertIn("2", page.team_hint.text())
+        self.assertIn("实战", page.team_hint.text())
+
+        # 队长窗口处于 failed 状态时给出精确“窗口异常”提示
+        page.update_windows([
+            WindowState(101, "测试甲", "failed", False, (1024, 768)),
+            WindowState(102, "测试乙", "ready", False, (1024, 768)),
+        ], "")
+        self.assertIn("窗口异常", page.team_hint.text())
+        page.update_windows([
+            WindowState(101, "测试甲", "ready", False, (1024, 768)),
+            WindowState(102, "测试乙", "ready", False, (1024, 768)),
+        ], "")
 
         # 宽屏对称双卡（左右排布），窄窗自动折为上下排布
         page.resize(820, 600)
