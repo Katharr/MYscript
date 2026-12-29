@@ -1417,6 +1417,17 @@ class UiV4MainWindowTests(unittest.TestCase):
         page.delete_profile(pid_prof)
         self.assertEqual(self.cfg["account_launch"]["profiles"], [])
 
+        # 确认状态胶囊留在 cardHdr 布局内，未因 setParent 变成游离遮罩挡住按钮
+        self.assertNotEqual(panel.profile_badge.parentWidget().objectName(), "protoCard")
+        self.assertNotEqual(page.launch_summary_badge.parentWidget().objectName(), "protoCard")
+        for btn in (panel.restore_button, panel.record_button, panel.manage_button,
+                    page.launch_section.toggle, page.run_button, page.add_button):
+            page.body_scroll.ensureWidgetVisible(btn)
+            self.app.processEvents()
+            center = btn.mapTo(page, btn.rect().center())
+            hit = page.childAt(center)
+            self.assertTrue(hit is btn or btn.isAncestorOf(hit), (btn.text(), hit))
+
         # 交互锁定期间禁用所有编辑控件与启动器标定按钮
         page.set_interaction_locked(True)
         for widget in (
@@ -1480,6 +1491,16 @@ class UiV4MainWindowTests(unittest.TestCase):
             self.assertEqual(factory.call_args.args[1], "common")
             page.open_button.click()
             self.assertEqual(factory.call_args.args[1], "escort")
+
+        # 确认任务摘要胶囊在标题栏布局内且关键按钮无遮挡
+        self.assertNotEqual(page.task_summary_badge.parentWidget().objectName(), "protoCard")
+        self.assertNotEqual(page.profile_badge.parentWidget().objectName(), "protoCard")
+        for btn in (page.common_button, page.open_button, page.manage_sizes_button, page.refresh_button):
+            page.body_scroll.ensureWidgetVisible(btn)
+            self.app.processEvents()
+            center = btn.mapTo(page, btn.rect().center())
+            hit = page.childAt(center)
+            self.assertTrue(hit is btn or btn.isAncestorOf(hit), (btn.text(), hit))
 
         # 「管理窗口尺寸」跳转到 role_window 页
         page.manage_sizes_button.click()

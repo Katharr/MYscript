@@ -113,7 +113,6 @@ class CalibrationPage(QWidget):
             "任务专属标定与覆盖管理", "tasks",
             extra_widget=self.task_summary_badge, parent=body,
         )
-        self.task_summary_badge.setParent(task_card)
 
         selector_host = QWidget(task_card)
         selector_host.setObjectName("cleanHost")
@@ -203,7 +202,10 @@ class CalibrationPage(QWidget):
 
         if task_name == "launch_login" and pid is None:
             ls = cfg_mod.task_config(self.cfg, "launch_login").get("launcher_size")
-            owner = f"启动器 {int(ls[0])}×{int(ls[1])}" if isinstance(ls, (list, tuple)) and len(ls) == 2 else "—"
+            if isinstance(ls, (list, tuple)) and len(ls) == 2 and all(isinstance(v, (int, float)) and v > 0 for v in ls):
+                owner = f"启动器 {int(ls[0])}×{int(ls[1])}"
+            else:
+                owner = "—"
         else:
             owner = _format_profile_owner(self.cfg, pid)
         return label, src_badge, st_badge, owner, source, st_badge.text()

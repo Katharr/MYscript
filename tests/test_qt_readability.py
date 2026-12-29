@@ -132,6 +132,11 @@ class QtReadabilityTests(unittest.TestCase):
 
     def test_multi_scale_and_dual_theme_infrastructure_pages_have_no_overflow(self):
         window = self.window()
+        all_keys = (
+            "daily", "treasure_map", "escort", "secret_realm",
+            "dungeon", "sniper", "experience", "freeclick", "general",
+            "role_window", "calibration", "settings", "about",
+        )
         for scale_name, work_rect in (
             ("100%", QRect(0, 0, 1380, 820)),
             ("125%", QRect(0, 0, 1104, 656)),
@@ -143,10 +148,10 @@ class QtReadabilityTests(unittest.TestCase):
             window._fit_work_area(screen)
             for appearance in ("light", "dark"):
                 T.apply_theme(self.app, appearance)
-                for key in ("role_window", "calibration", "settings", "about", "daily", "dungeon"):
+                for key in all_keys:
                     with self.subTest(scale=scale_name, theme=appearance, page=key):
                         window.show_page(key)
-                        for _ in range(3):
+                        for _ in range(5):
                             self.app.processEvents()
                         self.assertLessEqual(window.width(), work_rect.width())
                         self.assertLessEqual(window.height(), work_rect.height())
@@ -161,6 +166,17 @@ class QtReadabilityTests(unittest.TestCase):
                         if key == "settings":
                             self.assertTrue(page.footer.isVisible())
                             self.assertTrue(page.footer.rect().contains(page.save_button.geometry()))
+                        if key in ("role_window", "calibration", "settings"):
+                            for btn in page.findChildren(QPushButton):
+                                if not btn.isVisible() or btn.width() < 8 or btn.height() < 8:
+                                    continue
+                                if hasattr(page, "body_scroll") and page.body_scroll.isAncestorOf(btn):
+                                    vp = page.body_scroll.viewport()
+                                    pt = btn.mapTo(vp, btn.rect().center())
+                                    if not vp.rect().contains(pt):
+                                        continue
+                                    hit = vp.childAt(pt)
+                                    self.assertTrue(hit is btn or btn.isAncestorOf(hit), (key, btn.text(), hit))
 
     def test_short_form_labels_do_not_wrap_into_narrow_fragments(self):
         window = self.window()

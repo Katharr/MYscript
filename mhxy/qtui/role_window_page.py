@@ -98,7 +98,6 @@ class RoleWindowPage(QWidget):
         self.launch_section = CollapsibleCard(
             "启动器与批量登录", "play", extra_widget=self.launch_summary_badge, parent=body,
         )
-        self.launch_summary_badge.setParent(self.launch_section)
         self.launch_section.toggle.clicked.connect(self._remember_launch_expanded)
         self._body_layout.addWidget(self.launch_section)
 
@@ -146,11 +145,11 @@ class RoleWindowPage(QWidget):
         ls_lay.addWidget(self.calibrate_launcher_button)
         launch_layout.addWidget(field_row(
             "启动器标定尺寸",
-            "框选「开始游戏」按钮时启动器窗口的宽高，独立于游戏窗口尺寸组",
+            "框选「开始游戏」按钮时记录的启动器窗口宽高，独立于游戏窗口尺寸组；运行时不缩放启动器",
             launcher_size_host,
         ))
 
-        # 运行模式拨杆
+        # 实战模式开关（ToggleSwitch）
         mode_host = QWidget(self.launch_panel)
         mode_host.setObjectName("cleanHost")
         mode_lay = QHBoxLayout(mode_host)

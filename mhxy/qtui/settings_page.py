@@ -259,8 +259,8 @@ class SettingsPage(QWidget):
 
         self.appearance = QComboBox(safety_card)
         set_field_width(self.appearance, "short")
-        self.appearance.addItem("夜间", "dark")
-        self.appearance.addItem("白天", "light")
+        self.appearance.addItem("黑曜石暗色", "dark")
+        self.appearance.addItem("极昼浅色", "light")
         safety_card.body.addWidget(field_row(
             "界面外观主题", "支持极昼浅色与黑曜石暗色一键切换并自动记忆", self.appearance, with_divider=False,
         ))
@@ -285,7 +285,7 @@ class SettingsPage(QWidget):
             edit.setToolTip(f"{lo}～{hi}")
             self.speed_fields[key] = edit
             unit = self.SPEED_UNITS.get(key, "")
-            item = self._compact_speed_item(label.partition("(")[0], f"范围 {lo}～{hi}", number_with_unit(edit, unit))
+            item = _SpeedItem(label.partition("(")[0], f"范围 {lo}～{hi}", number_with_unit(edit, unit))
             speed_items.append(item)
         self.speed_grid = _TwoColumnGrid(speed_items, speed_card)
         speed_card.body.addWidget(self.speed_grid)
@@ -342,10 +342,6 @@ class SettingsPage(QWidget):
         root.addWidget(self.footer)
 
         self.refresh()
-
-    @staticmethod
-    def _compact_speed_item(title: str, range_text: str, control: QWidget) -> QFrame:
-        return _SpeedItem(title, range_text, control)
 
     def refresh(self):
         cfg = cfg_mod.load_config()

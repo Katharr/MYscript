@@ -28,7 +28,6 @@ class WindowSizePanel(Card):
         self._context = None
         self.profile_badge = make_badge("未记录", "neutral")
         super().__init__("游戏窗口尺寸组", "role_window", extra_widget=self.profile_badge, parent=parent)
-        self.profile_badge.setParent(self)
 
         banner = QFrame(self)
         banner.setObjectName("infoBanner")
@@ -77,7 +76,6 @@ class WindowSizePanel(Card):
         self.body.addWidget(self.status)
 
         self.size_table = CheckTable(["角色", "当前尺寸", "尺寸状态"], self)
-        self.window_list = self.size_table
         self.body.addWidget(self.size_table)
         self.row_labels = {}
         self.refresh_profiles()
@@ -131,15 +129,15 @@ class WindowSizePanel(Card):
             size = state.size
             match = bool(base and size and all(abs(a - b) <= calib.SIZE_TOL for a, b in zip(base, size)))
             if state.status == "failed":
-                comparison, badge_tone, text_tone = "检测失败", "err", "error"
+                comparison, badge_tone = "检测失败", "err"
             elif not size:
-                comparison, badge_tone, text_tone = "未读取", "neutral", ""
+                comparison, badge_tone = "未读取", "neutral"
             elif not base:
-                comparison, badge_tone, text_tone = "无基准", "neutral", ""
+                comparison, badge_tone = "无基准", "neutral"
             elif match:
-                comparison, badge_tone, text_tone = "一致", "ok", "success"
+                comparison, badge_tone = "一致", "ok"
             else:
-                comparison, badge_tone, text_tone = "不一致", "warn", "warning"
+                comparison, badge_tone = "不一致", "warn"
             tip = state.label + (" · 已最小化" if state.minimized else "")
             name_lbl = QLabel(("● " if state.hwnd in self.selected else "") + state.label, self.size_table)
             name_lbl.setTextFormat(Qt.TextFormat.PlainText)
@@ -149,7 +147,6 @@ class WindowSizePanel(Card):
             size_lbl.setToolTip(tip)
             status_badge = make_badge(comparison, badge_tone)
             status_badge.setToolTip(tip)
-            T.set_tone(status_badge, text_tone)
             labels = [name_lbl, size_lbl, status_badge]
             self.row_labels[state.hwnd] = labels
             rows.append(labels)
